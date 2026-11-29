@@ -39,9 +39,17 @@ jobs:
           cargo test --locked
 
   # Static musl builds in the pinned Rust 1.85 container the TV binaries ship
-  # from. The gnueabi/EFL builds need toolchain/sysroot pulled off a real TV.
+  # from.
   cross-musl:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: toolchain/cross-build.sh musl build --locked --release -p tv-authd -p tvauth-cli
+
+  # Dynamic EFL/tv-tizen builds, linked against stubs generated from
+  # toolchain/sysroot/stubs/ (no TV libraries in CI).
+  cross-gnueabi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: toolchain/cross-build.sh gnueabi build --locked --release -p tv-auth-ui -p tv-auth-popupd -p tv-blockd -p tv-patchd

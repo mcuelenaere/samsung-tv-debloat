@@ -8,13 +8,16 @@
 #          (.cargo/config.toml). Headless daemons and CLIs.
 # gnueabi: dynamic soft-float armv7-unknown-linux-gnueabi against the TV
 #          libraries in toolchain/sysroot/tv-6.5
-#          (toolchain/sysroot/fetch-tv-sysroot.sh). EFL UIs
-#          and anything using tv-tizen.
+#          (toolchain/sysroot/fetch-tv-sysroot.sh), or stubs built from
+#          toolchain/sysroot/stubs/$TV_STUBS without one. EFL UIs and anything
+#          using tv-tizen.
 #
 # Output lands in target/cross-<flavor>/<triple>/.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# Firmware whose library interfaces the stubs reproduce.
+TV_STUBS=tizen-6.5/T-PTMDEUC-REL-202602250226
 flavor=${1:?usage: cross-build.sh musl|gnueabi <cargo args...>}
 shift
 
@@ -31,13 +34,14 @@ musl)
         ' sh "$@"
     ;;
 gnueabi)
-    if [[ ! -d "$ROOT/toolchain/sysroot/tv-6.5/usr/lib" ]]; then
-        echo "missing toolchain/sysroot/tv-6.5; run toolchain/sysroot/fetch-tv-sysroot.sh first" >&2
-        exit 1
+    sysroot=$ROOT/toolchain/sysroot/tv-6.5
+    if [[ ! -d "$sysroot/usr/lib" ]]; then
+        echo "no toolchain/sysroot/tv-6.5; linking against stub libraries" >&2
+        sysroot=$ROOT/toolchain/sysroot/stubs/$TV_STUBS
     fi
     exec docker run --rm --platform linux/amd64 \
         -v "$ROOT:/src" -w /src \
-        -v "$ROOT/toolchain/sysroot/tv-6.5:/tv-sysroot:ro" \
+        -v "$sysroot:/tv-sysroot:ro" \
         -e CARGO_TARGET_DIR=/src/target/cross-gnueabi \
         rust:1.89.0-slim-bullseye@sha256:a7a758a6c8493b507a3d75fa4dc3f41e2902f8f2eeb124ae5527df3d625539e6 \
         sh -eu -c '
@@ -49,7 +53,9 @@ gnueabi)
             export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc
             # The TV provides transitive dependencies at runtime; link only
             # against the direct libraries and keep their SONAMEs.
-            export RUSTFLAGS="-L native=/tv-sysroot/usr/lib -C link-arg=-Wl,--allow-shlib-undefined"
+            lib=/tv-sysroot/usr/lib
+            [ -d "$lib" ] || { lib=/tmp/stubs; toolchain/sysroot/stubs/build.sh /tv-sysroot "$lib"; }
+            export RUSTFLAGS="-L native=$lib -C link-arg=-Wl,--allow-shlib-undefined"
             cargo "$@" --target armv7-unknown-linux-gnueabi
             # Strip so artifacts match the TV-deployed sizes.
             find "$CARGO_TARGET_DIR/armv7-unknown-linux-gnueabi/release" -maxdepth 2 -type f -perm -u+x \

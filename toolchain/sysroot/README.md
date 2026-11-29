@@ -1,8 +1,11 @@
 # Minimal TV sysroot
 
-`fetch-tv-sysroot.sh` copies the small set of ARMv7 shared libraries directly referenced by the Rust/EFL UI and spike into the ignored `tv-6.5/` directory.
+The gnueabi build (`toolchain/cross-build.sh gnueabi`) links against a small set of ARMv7 soft-float TV shared libraries. It has two sources for them:
 
-The TV has no native headers or `pkg-config` records, so this is intentionally a link/ABI sysroot, not a complete SDK. Manual FFI declarations remain based on the public headers documented by the spike. Transitive EFL dependencies are resolved by the TV at runtime; local inspection of the copied direct libraries establishes that the required symbols and SONAMEs exist.
+- **Stubs** (default without a TV; what CI uses). `stubs/tizen-<version>/<firmware>/*.syms` records, for the firmware the libraries were pulled from, each library's link interface: SONAME, `DT_NEEDED`, exported function names with their symbol versions, and imported symbol names. `stubs/build.sh` turns each list into an empty `.so` with that interface, and `cross-build.sh` builds and uses them automatically (for the firmware named by `TV_STUBS`) when `tv-6.5/` is absent. Our binaries come out with the same `DT_NEEDED` entries, undefined symbols and symbol versions as with the real libraries; only the `.dynstr` order (and so the build ID) differs. The lists are interface data only (names and versions, no code). Exported data symbols are not listed: importing one fails the stub link until `extract.sh` learns about objects.
+- **Real libraries**. `fetch-tv-sysroot.sh` copies them into the ignored `tv-6.5/` directory, which `cross-build.sh` prefers when present. Use it for byte-exact builds against the device, and to refresh the lists after adding a library or symbol: `stubs/extract.sh tv-6.5/usr/lib stubs/tizen-6.5/<firmware>` (needs `arm-linux-gnueabi` binutils, e.g. inside the gnueabi container). Libraries from a different firmware get their own directory.
+
+The TV has no native headers or `pkg-config` records, so this is intentionally a link/ABI sysroot, not a complete SDK. Manual FFI declarations remain based on the public headers documented by the spike. Transitive EFL dependencies are resolved by the TV at runtime.
 
 Collected target: `T-PTMDEUC-REL-202602250226`. The direct libraries are ARM
 EABI5 **soft-float** (`0x5000200`), use SONAMEs matching the expected unversioned
@@ -15,7 +18,8 @@ The native approval UI additionally links `libecore.so.1.25.1`
 (`ecore_wl2_window_type_set`), collected with the same checksums
 (`49727cc5…` for ecore and `304b5ca9…` for ecore_wl2).
 
-The generated `tv-6.5/` tree is ignored and must not be committed. It contains
+The generated `tv-6.5/` tree is ignored and must not be committed: the libraries
+carry LGPL source obligations and some are Samsung-proprietary. It contains
 no keys or credentials. Copying these files is a read-only operation on the
 device. Do not run the script unless the user has explicitly authorized
 read-only TV access.
