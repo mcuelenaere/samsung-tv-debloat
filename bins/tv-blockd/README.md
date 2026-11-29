@@ -36,6 +36,27 @@ Every 60 s, and right after each configuration change, it reconciles:
     unit does not start while Samsung's own `/tmp/multiview_low_memory`
     exists, which the firmware creates when memory runs low; it is Samsung's
     and left alone.
+- **app preload** (`app_preload`, off): keeps `db/was/preload_by_country`
+  at `"false"`. With it `true`, webappservice preloads the first Home-bar
+  and recently used streaming apps in the background at boot and every
+  power-on (YouTube, Prime Video, Apple TV), and pvodservice preloads
+  Netflix; on tv-living that was about 300 MB with swap full (2026-11-29).
+  Samsung's app-list sync writes `true` back about a minute after boot and
+  webappservice picks its preload list in that same instant, faster than
+  any polling (tested: a 2 s re-pin still let Prime Video, Apple TV and
+  YouTube load). So the key's buxton write privilege is also set to one no
+  app holds (`buxton2ctl set-write-priv`): webappservice (uid 5001,
+  `System::Privileged`) then gets "Operation not permitted", root still
+  writes. Buxton keeps that on disk, so it holds from the start of every
+  boot, before tv-blockd runs. As a safety net, every 2 s tv-blockd closes
+  any `PRELOADED` app process launched with
+  `launch_mode=backgroundAtStartup` that amd reports in the background and
+  that it never saw on screen; processes already running when it starts
+  are left alone, so a daemon restart never closes an app in use.
+  Switching the option on also closes those apps once. Off puts back the
+  privilege and the value tv-blockd found. The AirPlay app has its own
+  preload (the `airplay` option); the browser's boot preload is not
+  covered.
 - **permanent options** (`DISABLES` in `src/daemon.rs`, all off): service
   apps that amd restarts, disabled in pkgmgr's database with
   `pkgcmd -D -t app -n <app> --global` (run with a 20 s limit). This outlives
@@ -87,6 +108,7 @@ but which can go without breaking the remote's microphone is untested.
 | `telemetry` | `true` | stop telemetry services |
 | `airplay` | `false` | turn off the AirPlay receiver |
 | `multiview_preload` | `false` | don't preload Multi View |
+| `app_preload` | `false` | don't preload streaming apps |
 | `disable_hbbtv`, `disable_acr`, `disable_ads` | `false` | permanent app disables |
 
 ## Control

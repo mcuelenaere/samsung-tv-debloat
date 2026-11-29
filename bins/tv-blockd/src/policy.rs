@@ -167,6 +167,11 @@ pub struct Config {
     /// Multi View's preloaded app closed and its unit runtime-masked.
     #[serde(default)]
     pub multiview_preload: bool,
+    /// `db/was/preload_by_country` kept at "false", so Samsung stops
+    /// preloading streaming apps (YouTube, Netflix, Prime Video, Apple TV)
+    /// in the background at boot and power-on.
+    #[serde(default)]
+    pub app_preload: bool,
     /// Permanent: apps disabled in pkgmgr's database (`pkgcmd -D --global`),
     /// which outlives a reboot and tv-blockd. See `DISABLES` in the daemon.
     #[serde(default)]
@@ -184,6 +189,7 @@ impl Config {
             "telemetry" => self.telemetry,
             "airplay" => self.airplay,
             "multiview_preload" => self.multiview_preload,
+            "app_preload" => self.app_preload,
             "disable_hbbtv" => self.disable_hbbtv,
             "disable_acr" => self.disable_acr,
             "disable_ads" => self.disable_ads,
@@ -321,7 +327,7 @@ mod tests {
         let config = Config::default();
         assert!(config.hosts && config.otn_lock && config.telemetry);
         // The services that break features are opt-in.
-        assert!(!config.airplay && !config.multiview_preload);
+        assert!(!config.airplay && !config.multiview_preload && !config.app_preload);
         // Nothing permanent unless asked for.
         assert!(!config.disable_hbbtv && !config.disable_acr && !config.disable_ads);
         assert!(
