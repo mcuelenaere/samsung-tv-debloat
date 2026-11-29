@@ -30,6 +30,15 @@ mod payload_tests {
     }
 
     #[test]
+    fn setup_driver_sorts_in_byte_order_like_the_host() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let locale = driver.find("LC_ALL=C").unwrap();
+        let export = driver.find("export PATH LC_ALL").unwrap();
+        let sort = driver.find("| sort").unwrap();
+        assert!(locale < export && export < sort);
+    }
+
+    #[test]
     fn setup_driver_refuses_vetro_before_changing_anything() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
         let vetro = driver.find("/opt/usr/apps/vetrotvapp").unwrap();

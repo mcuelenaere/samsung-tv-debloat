@@ -6,7 +6,11 @@
 set -eu
 umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-export PATH
+# The TV's locale (en_US, nl_NL) makes `sort` ignore hyphens, which reorders
+# rows like `tv-authd` / `tv-auth-popupd` against the host's byte order and
+# breaks the bundle digest below.
+LC_ALL=C
+export PATH LC_ALL
 
 ROOT=
 RUN=

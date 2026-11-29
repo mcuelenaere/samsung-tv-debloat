@@ -204,16 +204,26 @@ fn stage_and_execute<T: Transport>(
             return Err(last_error.expect("set above"));
         }
         if status != 0 {
-            return Err(Error::protocol(format!("setup driver exited {status}")));
+            return Err(Error::protocol(format!(
+                "setup driver exited {status}:\n{}",
+                tail(&body)
+            )));
         }
         if !body.lines().any(|line| line.trim() == "setup-status=ok") {
-            return Err(Error::protocol(
-                "setup driver did not report setup-status=ok",
-            ));
+            return Err(Error::protocol(format!(
+                "setup driver did not report setup-status=ok:\n{}",
+                tail(&body)
+            )));
         }
         return Ok(body);
     }
     Err(last_error.unwrap_or_else(|| Error::protocol("setup did not run")))
+}
+
+/// The driver's last lines, which carry its `setup-driver: ...` failure.
+fn tail(body: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 pub fn plan(
