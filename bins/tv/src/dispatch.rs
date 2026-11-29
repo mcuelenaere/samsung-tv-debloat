@@ -43,7 +43,7 @@ pub fn run(args: Vec<OsString>) -> io::Result<u8> {
     match command {
         "sdb" => crate::sdb::run(rest),
         "ssh-key" => crate::ssh_key::run(rest),
-        "package" => run_external("tv-pkg", rest),
+        "package" => crate::package::run(rest),
         "root" | "setup" => run_external(&helper_name(command), rest),
         "-h" | "--help" | "help" => {
             println!("{}", crate::USAGE);

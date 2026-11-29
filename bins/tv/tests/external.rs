@@ -128,3 +128,53 @@ fn ssh_key_rejects_invalid_input_before_contacting_a_tv() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `tv package` over a fake `ssh` that runs the remote script locally, with
+/// the TV's paths pointed into a temp dir and a shell stand-in for tv-pkg.
+#[test]
+fn package_runs_tv_pkg_over_ssh_and_streams_the_file() {
+    let (_guard, dir, tv) = copied_tv();
+    let root = dir.path();
+    let (bin, run, opt) = (root.join("bin"), root.join("run"), root.join("opt"));
+    for path in [&bin, &run, &opt] {
+        fs::create_dir(path).unwrap();
+    }
+    helper(
+        &opt.join("tv-pkg"),
+        "printf 'arg=%s\\n' \"$@\"; printf 'file=%s\\n' \"$(cat \"$2\")\"; exit 3",
+    );
+    helper(
+        &bin.join("ssh"),
+        &format!(
+            "printf 'dest=%s\\n' \"$2\"\n\
+             exec sh -c \"$(printf %s \"$3\" | sed 's#/opt/tv-suite/bin#{}#; s#/run/#{}/#')\"",
+            opt.display(),
+            run.display()
+        ),
+    );
+    let package = root.join("my pkg.tvpkg");
+    fs::write(&package, "PAYLOAD").unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let output = Command::new(&tv)
+        .args([
+            OsString::from("package"),
+            OsString::from("tv.example"),
+            OsString::from("install"),
+            package.into_os_string(),
+            OsString::from("--json"),
+        ])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    assert!(stdout.contains("dest=root@tv.example"), "{stdout}");
+    assert!(stdout.contains("arg=install"), "{stdout}");
+    assert!(stdout.contains("arg=--json"), "{stdout}");
+    assert!(stdout.contains("file=PAYLOAD"), "{stdout}");
+    assert_eq!(
+        fs::read_dir(&run).unwrap().count(),
+        0,
+        "private dir not removed"
+    );
+}
