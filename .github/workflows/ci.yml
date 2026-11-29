@@ -53,3 +53,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: toolchain/cross-build.sh gnueabi build --locked --release -p tv-auth-ui -p tv-auth-popupd -p tv-blockd -p tv-patchd
+      # Every TV library function they import must exist on every Tizen
+      # version under toolchain/sysroot/stubs/.
+      - run: toolchain/sysroot/stubs/check.sh target/cross-gnueabi/armv7-unknown-linux-gnueabi/release/{tv-auth-ui,tv-auth-popupd,tv-blockd,tv-patchd}
