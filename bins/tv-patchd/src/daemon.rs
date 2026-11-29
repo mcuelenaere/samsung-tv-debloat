@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tv_patchd::http::{self, Script};
+use tv_patchd::http::{self, Head, Script};
 use tv_patchd::row::{self, Row};
+use tv_patchd::{cobalt, local};
 use tv_tizen::tls;
 
 const CONFIG: &str = "/opt/tv-suite/etc/patchd.json";
@@ -29,6 +30,18 @@ const LOG: &str = "/run/tv-suite/patchd.log";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 const CA_BUNDLE: &str = "/etc/ssl/ca-bundle.pem";
 const COBALT_APP: &str = "com.samsung.tv.cobalt-yt";
+const APP_LAUNCHER: &str = "/usr/bin/app_launcher";
+/// The TV's owner user, the one apps run as.
+const OWNER_UID: &str = "5001";
+/// Restarts in a row that still leave YouTube unpatched before tv-patchd
+/// leaves it alone until it closes, so a launch that keeps failing cannot
+/// loop.
+const RELAUNCH_MAX: usize = 2;
+/// How long the old YouTube gets to exit: `app_launcher -s` is refused while
+/// it is still stopping.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+/// Tries of `app_launcher -s`, a second apart.
+const START_TRIES: usize = 3;
 /// The suite's dock, `org.tvauth.ui`'s second app.
 const DOCK_APP: &str = "org.tvauth.home";
 /// The manager, `org.tvauth.ui`'s main app.
@@ -140,6 +153,8 @@ struct Shared {
     tunnels: AtomicUsize,
     opened: AtomicUsize,
     pages: AtomicUsize,
+    /// Plain HTTP requests relayed to the TV's own web server (DIAL).
+    relayed: AtomicUsize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -161,6 +176,9 @@ struct Daemon {
     shared: Arc<Shared>,
     report: Report,
     setup_at: Option<Instant>,
+    /// Restarts in a row of a YouTube that is still unpatched; back to 0 once
+    /// a pass finds none.
+    relaunched: usize,
 }
 
 fn log(message: &str) {
@@ -248,6 +266,7 @@ fn run() -> io::Result<()> {
         tunnels: AtomicUsize::new(0),
         opened: AtomicUsize::new(0),
         pages: AtomicUsize::new(0),
+        relayed: AtomicUsize::new(0),
     });
     let proxy = shared.clone();
     thread::spawn(move || serve_proxy(proxy));
@@ -263,6 +282,7 @@ fn run() -> io::Result<()> {
         shared,
         report: Report::default(),
         setup_at: None,
+        relaunched: 0,
     };
     let _ = fs::remove_file(SOCKET);
     let listener = UnixListener::bind(SOCKET)?;
@@ -363,9 +383,7 @@ impl Daemon {
         self.reconcile();
         if youtube_changed {
             // A running YouTube keeps its old flags until it restarts.
-            let _ = Command::new("/usr/bin/app_launcher")
-                .args(["-t", COBALT_APP])
-                .output();
+            let _ = Command::new(APP_LAUNCHER).args(["-t", COBALT_APP]).output();
         }
         self.status(None)
     }
@@ -385,6 +403,7 @@ impl Daemon {
                 "tunnels": shared.tunnels.load(Ordering::Relaxed),
                 "opened": shared.opened.load(Ordering::Relaxed),
                 "pages": shared.pages.load(Ordering::Relaxed),
+                "relayed": shared.relayed.load(Ordering::Relaxed),
             },
         })
     }
@@ -401,6 +420,12 @@ impl Daemon {
             self.setup_at = None;
         }
         report.row = self.reconcile_row(report.ready, &mut report).to_owned();
+        if report.ready && report.row == Row::Ours.name() {
+            // A YouTube that started before the row was patched keeps
+            // Samsung's flags until it is closed. One pass, one `/proc` scan;
+            // a Cobalt that already has our flags is never touched.
+            self.relaunch_unpatched(&mut report);
+        }
         self.mirroring
             .store(self.config.custom_home, Ordering::Relaxed);
         if let Err(error) = mirror_home(self.config.custom_home) {
@@ -579,6 +604,81 @@ impl Daemon {
         }
     }
 
+    /// Restart a YouTube that started unpatched: Samsung removes the wrapper
+    /// from the app list at every boot, so the row cannot be patched for a
+    /// while and a start in that window (the remote's key, voice) runs with
+    /// Samsung's flags alone. The flags are built here from the manifest and
+    /// Cobalt is started directly, as Vetro launches it — not through the
+    /// wrapper, which is the app that is missing at boot.
+    ///
+    /// Runs in the pass itself, so two restarts cannot overlap. After
+    /// [`RELAUNCH_MAX`] restarts in a row that still leave YouTube unpatched,
+    /// it is left alone until a pass finds none. Only while `tizentube` is
+    /// on, the proxy is ready and the row is patched (the caller checks that).
+    fn relaunch_unpatched(&mut self, report: &mut Report) {
+        let Some(pid) = unpatched_cobalt() else {
+            self.relaunched = 0;
+            return;
+        };
+        if self.relaunched >= RELAUNCH_MAX {
+            if self.relaunched == RELAUNCH_MAX {
+                self.relaunched += 1; // logged once
+                log(&format!(
+                    "YouTube runs unpatched (pid {pid}) after {RELAUNCH_MAX} restarts; \
+                     leaving it until it closes"
+                ));
+            }
+            return;
+        }
+        let value = fs::read_to_string(row::MANIFEST)
+            .ok()
+            .and_then(|xml| row::manifest_userdata(&xml))
+            .and_then(|stock| row::patched(&stock));
+        let Some(value) = value else {
+            report
+                .errors
+                .push("restart YouTube: the manifest has no usable value".into());
+            return;
+        };
+        log(&format!(
+            "YouTube runs unpatched (pid {pid}); restarting it"
+        ));
+        self.relaunched += 1;
+        let _ = Command::new(APP_LAUNCHER)
+            .args(["-t", COBALT_APP, "-u", OWNER_UID])
+            .output();
+        // `-s` is refused while the old YouTube is still stopping, and a
+        // Cobalt that `-t` does not end (another app's) must not get a second
+        // one next to it.
+        let deadline = Instant::now() + STOP_WAIT;
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            if Instant::now() >= deadline {
+                report.errors.push(format!(
+                    "restart YouTube: pid {pid} still runs {}s after closing it",
+                    STOP_WAIT.as_secs()
+                ));
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        let mut failure = String::new();
+        for _ in 0..START_TRIES {
+            // The value starts with a space: without it `app_launcher` reads
+            // `--base_url` as one of its own options (Vetro's launch).
+            match Command::new(APP_LAUNCHER)
+                .args(["-s", COBALT_APP, "-u", OWNER_UID, "USERDATA"])
+                .arg(format!(" {value}"))
+                .output()
+            {
+                Ok(output) if output.status.success() => return,
+                Ok(output) => failure = String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                Err(error) => failure = error.to_string(),
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        report.errors.push(format!("restart YouTube: {failure}"));
+    }
+
     /// Install the latest TizenTube release from npm.
     fn update_script(&mut self) -> Result<String, String> {
         let latest: Value =
@@ -640,6 +740,29 @@ fn ensure_script(info: &ScriptInfo) -> Result<Vec<u8>, String> {
     }
     fs::write(&path, &body).map_err(|error| error.to_string())?;
     Ok(body)
+}
+
+/// The first Cobalt launcher that started without our flags, if any. One
+/// `/proc` scan per pass; `cmdline` is NUL-separated, and readable because
+/// the daemon is root. A process that exits between the listing and the read
+/// has no command line, which is routine.
+fn unpatched_cobalt() -> Option<u32> {
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if cobalt::unpatched(&cmdline) {
+            return Some(pid);
+        }
+    }
+    None
 }
 
 fn smack_label(path: &str) -> Option<Vec<u8>> {
@@ -854,7 +977,8 @@ fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
-/// One proxy connection: `CONNECT host:port`, then a tunnel, or our TLS and
+/// One proxy connection: a plain request to the TV's own web server, which is
+/// relayed, or `CONNECT host:port`, then a tunnel — or our TLS and
 /// [`http::relay`] for www.youtube.com.
 fn handle(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
     stream.set_read_timeout(Some(IDLE))?;
@@ -862,6 +986,14 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
     let Some(head) = http::read_head(&mut reader)? else {
         return Ok(());
     };
+    // While patched, Cobalt sends plain HTTP to the TV's own web server — the
+    // DIAL `dial_data` POST at the start of casting. A CONNECT-only proxy
+    // refused those, and phones then listed the TV twice. Relay exactly
+    // loopback:8080; every other plain request is refused below, and https is
+    // never reachable this way.
+    if let Some(request) = local::request(&head.line) {
+        return relay_local(shared, &mut stream, &head, request, &mut reader);
+    }
     let target = head
         .line
         .strip_prefix("CONNECT ")
@@ -949,6 +1081,65 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
             let _ = down_to.shutdown(Shutdown::Both);
         })?;
     let _ = io::copy(&mut stream, &mut upstream);
+    let _ = stream.shutdown(Shutdown::Both);
+    let _ = upstream.shutdown(Shutdown::Both);
+    let _ = downstream.join();
+    Ok(())
+}
+
+/// A plain HTTP request for the TV's own web server: rewrite the absolute
+/// form to origin form, drop the hop-by-hop headers, ask for one reply and
+/// close, then copy both directions until close. Only loopback:8080 reaches
+/// this (see [`local::request`]); no other host, no other port, and never a
+/// TLS host.
+fn relay_local(
+    shared: &Shared,
+    stream: &mut TcpStream,
+    head: &Head,
+    request: local::Request<'_>,
+    reader: &mut BufReader<TcpStream>,
+) -> io::Result<()> {
+    let mut forwarded = head.clone();
+    forwarded.line = format!("{} {} HTTP/1.1", request.method, request.path);
+    for name in ["proxy-connection", "connection", "keep-alive"] {
+        forwarded.remove(name);
+    }
+    forwarded.set("Connection", "close");
+    // The rest of the body may still be on its way; the head's read took
+    // what had arrived.
+    let leftover = reader.buffer().to_vec();
+
+    let mut upstream = match connect("127.0.0.1", local::PORT) {
+        Ok(upstream) => upstream,
+        Err(error) => {
+            stream.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
+            )?;
+            return Err(error);
+        }
+    };
+    upstream.set_read_timeout(Some(IDLE))?;
+    forwarded.write_to(&mut upstream)?;
+    upstream.write_all(&leftover)?;
+    upstream.flush()?;
+    if shared.relayed.fetch_add(1, Ordering::Relaxed) == 0 {
+        log(&format!(
+            "TV web server: relaying {} {}",
+            request.method, request.path
+        ));
+    }
+    // `Connection: close`: the reply ends when the TV closes, which also
+    // ends the copy from the client, as in the tunnel. `IDLE` bounds a TV
+    // that never answers.
+    let (mut down_from, mut down_to) = (upstream.try_clone()?, stream.try_clone()?);
+    let downstream = thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let _ = io::copy(&mut down_from, &mut down_to);
+            let _ = down_from.shutdown(Shutdown::Both);
+            let _ = down_to.shutdown(Shutdown::Both);
+        })?;
+    let _ = io::copy(stream, &mut upstream);
     let _ = stream.shutdown(Shutdown::Both);
     let _ = upstream.shutdown(Shutdown::Both);
     let _ = downstream.join();

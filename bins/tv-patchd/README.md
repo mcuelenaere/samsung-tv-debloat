@@ -24,6 +24,18 @@ its command line.
      journal get their owner and SMACK label back.
    - Samsung's value comes from the package manifest (`native.userdata` in
      `/opt/share/packages/9Ur5IzDKqV.xml`), so restoring needs nothing saved.
+   - Samsung removes the wrapper from the app list at every boot, so the row
+     cannot be patched for a while. A YouTube started in that window (the
+     remote's key, voice) runs with Samsung's flags alone until it is closed,
+     so every pass (60 s) looks at the command lines in `/proc` for Cobalt's
+     launcher with exactly `--dial_name=YouTube` and no `--content=` folder at
+     all, closes that YouTube, waits up to 5 s for it to exit and starts it
+     again with the patched flags (`app_launcher -t`, then
+     `-s com.samsung.tv.cobalt-yt -u 5001 USERDATA`, up to 3 tries). A Cobalt
+     with any content folder (ours, Vetro's, TizenTube Standalone's) and other
+     Cobalt apps (`YouTubeTV`, `YouTubeKids`) are never touched. After 2
+     restarts in a row that leave YouTube unpatched, it is left alone until it
+     closes, so restarts cannot loop.
 2. **Trust.** A CA of its own (key root-only, in `/opt/tv-suite/var/patchd`)
    and a `www.youtube.com` certificate. The CA is added only to a copy of
    Cobalt's content folder (`…/share/tvs`, 2.6 MB), so no other app and not the
@@ -36,6 +48,12 @@ its command line.
      `<script src="/tv-suite/tizentube.js">` before `</body>` and a permissive
      CSP (Cobalt closes a page without one). The proxy serves the script itself.
    - `Alt-Svc` is dropped so Cobalt does not move to QUIC around the proxy.
+   - Plain HTTP is refused, except to the TV's own web server: Cobalt's DIAL
+     traffic (`POST http://localhost:8080/ws/apps/YouTube/dial_data` at the
+     start of casting) is relayed to `127.0.0.1:8080`, request line rewritten
+     to origin form and `Connection: close`. Only `localhost`/`127.0.0.1` on
+     port 8080: no other host, no other port, and https is never reachable
+     this way.
 4. **Script.** TizenTube (reisxd, GPL-3.0) from npm via jsdelivr:
    - this build pins `1.15.2` with its SHA-256;
    - the file is checked on every load;
@@ -131,7 +149,13 @@ sysroot needs `libssl.so` (`toolchain/sysroot/fetch-tv-sysroot.sh`).
 - The plan's `cobalt_launcher` bind-mount shim. Cobalt reads its flags from
   the launch bundle the wrapper builds from the database row, so there is no
   argument list for a shim to extend.
+- The watch for an unpatched YouTube rides the row's own pass, once a minute:
+  a YouTube started between boot and the row being patched can run unpatched
+  for up to that minute before it is restarted (at most 2 restarts in a row,
+  and never while `tizentube` is off).
 - Declarative patch rules for other apps (`patches.d`): no second app needs
   one yet.
+- Only the TV's own web server (`localhost:8080`) is relayed for plain HTTP.
+  Any other plain request from Cobalt (none is sent today) still gets a 405.
 - Only `www.youtube.com`/`youtube.com` are opened. If YouTube ever serves its
   TV page from another host, that page tunnels and YouTube runs unpatched.
