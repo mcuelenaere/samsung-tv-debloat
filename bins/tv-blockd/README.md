@@ -117,15 +117,23 @@ but which can go without breaking the remote's microphone is untested.
 `{"method":"status"}`, `{"method":"set","config":{...}}` (replaces the whole
 config) and `{"method":"undo"}`; each answers with the new status, which
 includes the `changes` record. `{"method":"system"}` answers the manager's
-System tab: CPU, memory, swap, GPU and IO rates since the previous call (or
-over half a second), the top processes by CPU and by memory, and per option
-the processes it covers (its units' cgroups under
+System tab: CPU (overall and per core, busy and system shares), memory
+(free, buffers, cache as htop counts it), swap, GPU and IO rates since the
+previous call (or over half a second), uptime, every process (pid, parent,
+state, threads, CPU share, CPU time, RSS, swap) with its owner, the service
+units from `systemctl list-units --type=service --all`, and per option the
+processes it covers (its units' cgroups under
 `/sys/fs/cgroup/systemd/system.slice`, its apps from `app_launcher -S`, its
 process names) with their memory and CPU. The GPU figure averages Mali's
 `dvfs_usage` (load over its last 20 ms, so one read is mostly 0), sampled
 every 25 ms by a thread that runs only while the System tab asks; the NPU
 has no load counter, so its activity is the `triv2` interrupt rate from
-`/proc/interrupts`. SSH, SDB and SSH keys are tv-authd's (`access.*` in
+`/proc/interrupts`. A process's owner is `kernel` for kernel threads, else
+the innermost `.service` on its `name=systemd` cgroup line, else its app (id
+from `app_launcher -S`, or package from a `User::Pkg::` SMACK label), else
+its parent's owner; `other` is what reaches PID 1 without one (launchpad,
+the boot scripts). Apps have no unit: launchpad starts them in `init.scope`.
+SSH, SDB and SSH keys are tv-authd's (`access.*` in
 `bins/tv-authd/PROTOCOL.md`), so every change to who can reach the TV is
 in its audit log. Just before an option first stops
 its processes, tv-blockd records what they used in `changes.json`

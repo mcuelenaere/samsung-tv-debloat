@@ -995,8 +995,8 @@ impl Daemon {
 /// One reading of the counters behind the System tab.
 struct Sample {
     at: Instant,
-    /// `/proc/stat`: all ticks, idle ticks.
-    cpu: (u64, u64),
+    /// `/proc/stat`: all, then each core ([`sysinfo::cpu_times`]).
+    cpu: Vec<[u64; 3]>,
     ticks: BTreeMap<i32, u64>,
     /// Sectors read and written.
     disk: (u64, u64),
@@ -1009,9 +1009,16 @@ struct Sample {
 struct Process {
     pid: i32,
     comm: String,
+    state: char,
+    ppid: i32,
     ticks: u64,
+    threads: u64,
     rss_kb: u64,
     swap_kb: u64,
+    /// Its systemd service, from its cgroup.
+    service: Option<String>,
+    /// Its package, from a `User::Pkg::` SMACK label.
+    package: Option<String>,
 }
 
 fn processes() -> Vec<Process> {
@@ -1022,25 +1029,35 @@ fn processes() -> Vec<Process> {
         .flatten()
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
-            let (comm, ticks) =
-                sysinfo::process_ticks(&fs::read_to_string(entry.path().join("stat")).ok()?)?;
-            let status = fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+            let path = entry.path();
+            let stat = sysinfo::process_stat(&fs::read_to_string(path.join("stat")).ok()?)?;
+            let status = fs::read_to_string(path.join("status")).unwrap_or_default();
+            let cgroup = fs::read_to_string(path.join("cgroup")).unwrap_or_default();
+            let label = fs::read_to_string(path.join("attr/current")).unwrap_or_default();
             Some(Process {
                 pid,
-                comm,
-                ticks,
+                comm: stat.comm,
+                state: stat.state,
+                ppid: stat.ppid,
+                ticks: stat.ticks,
+                threads: stat.threads,
                 rss_kb: sysinfo::kb(&status, "VmRSS"),
                 swap_kb: sysinfo::kb(&status, "VmSwap"),
+                service: sysinfo::cgroup_service(&cgroup).map(str::to_owned),
+                package: label
+                    .trim_end_matches(['\0', '\n'])
+                    .strip_prefix("User::Pkg::")
+                    .map(str::to_owned),
             })
         })
         .collect()
 }
 
-fn counters() -> ((u64, u64), (u64, u64), (u64, u64)) {
+fn counters() -> (Vec<[u64; 3]>, (u64, u64), (u64, u64)) {
     let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
     let vmstat = read("/proc/vmstat");
     (
-        sysinfo::cpu_ticks(&read("/proc/stat")).unwrap_or((0, 0)),
+        sysinfo::cpu_times(&read("/proc/stat")),
         sysinfo::disk_sectors(&read("/proc/diskstats")),
         (
             sysinfo::vmstat(&vmstat, "pswpin"),
@@ -1155,10 +1172,11 @@ impl Daemon {
         self.changes.save();
     }
 
-    /// The System tab's snapshot: CPU, memory, GPU and IO, the busiest and
-    /// largest processes, and what each option's processes use now (or
-    /// freed when stopped). Rates are since the previous call, or over
-    /// half a second when that is stale.
+    /// The System tab's snapshot: CPU (each core too), memory, GPU and IO,
+    /// every process with its owner (systemd service, app, `kernel` or
+    /// `other`), the service units, and what each option's processes use
+    /// now (or freed when stopped). Rates are since the previous call, or
+    /// over half a second when that is stale.
     fn system(&mut self) -> Value {
         let take = |processes: &[Process]| {
             let (cpu, disk, swap) = counters();
@@ -1185,8 +1203,23 @@ impl Daemon {
         let processes = processes();
         let now = take(&processes);
         let seconds = now.at.duration_since(before.at).as_secs_f64().max(0.1);
-        let total = now.cpu.0.saturating_sub(before.cpu.0).max(1) as f64;
-        let idle = now.cpu.1.saturating_sub(before.cpu.1) as f64;
+        // Busy and system shares (percent) of the whole CPU, then each core.
+        let cores: Vec<(f64, f64)> = now
+            .cpu
+            .iter()
+            .zip(&before.cpu)
+            .map(|(now, was)| {
+                let delta = |index: usize| now[index].saturating_sub(was[index]) as f64;
+                let all = delta(0).max(1.0);
+                let tenth = |value: f64| (1000.0 * value / all).round() / 10.0;
+                (tenth(all - delta(1)), tenth(delta(2)))
+            })
+            .collect();
+        let total =
+            now.cpu
+                .first()
+                .zip(before.cpu.first())
+                .map_or(1, |(now, was)| now[0].saturating_sub(was[0]).max(1)) as f64;
         let share = |process: &Process| {
             let was = before
                 .ticks
@@ -1203,16 +1236,50 @@ impl Daemon {
             .iter()
             .map(|(app, pid)| (*pid, app.as_str()))
             .collect();
-        let entry = |process: &Process| {
-            json!({"pid": process.pid,
-                   "name": names.get(&process.pid).copied().unwrap_or(&process.comm),
-                   "cpu": (share(process) * 10.0).round() / 10.0,
-                   "rss_kb": process.rss_kb, "swap_kb": process.swap_kb})
-        };
-        let mut by_cpu: Vec<&Process> = processes.iter().collect();
-        by_cpu.sort_by(|a, b| share(b).total_cmp(&share(a)));
-        let mut by_memory: Vec<&Process> = processes.iter().collect();
-        by_memory.sort_by_key(|p| std::cmp::Reverse(p.rss_kb + p.swap_kb));
+        let nodes: Vec<sysinfo::Node> = processes
+            .iter()
+            .map(|process| sysinfo::Node {
+                pid: process.pid,
+                ppid: process.ppid,
+                service: process.service.as_deref(),
+                app: names
+                    .get(&process.pid)
+                    .copied()
+                    .or(process.package.as_deref()),
+            })
+            .collect();
+        let owners = sysinfo::owners(&nodes);
+        let list: Vec<Value> = processes
+            .iter()
+            .map(|process| {
+                json!({"pid": process.pid, "ppid": process.ppid,
+                       "name": names.get(&process.pid).copied().unwrap_or(&process.comm),
+                       "state": process.state.to_string(),
+                       "threads": process.threads,
+                       "cpu": (share(process) * 10.0).round() / 10.0,
+                       // Seconds of CPU since it started (USER_HZ is 100).
+                       "time": process.ticks as f64 / 100.0,
+                       "rss_kb": process.rss_kb, "swap_kb": process.swap_kb,
+                       "owner": owners.get(&process.pid)})
+            })
+            .collect();
+        let units: Vec<Value> = Command::new("/usr/bin/systemctl")
+            .args([
+                "list-units",
+                "--type=service",
+                "--all",
+                "--plain",
+                "--no-legend",
+                "--no-pager",
+            ])
+            .output()
+            .map(|output| sysinfo::units(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(unit, active, sub, description)| {
+                json!({"unit": unit, "active": active, "sub": sub, "description": description})
+            })
+            .collect();
         let options: serde_json::Map<String, Value> = option_parts()
             .iter()
             .map(|parts| {
@@ -1245,12 +1312,24 @@ impl Daemon {
             "cores": fs::read_to_string("/proc/cpuinfo")
                 .map(|text| text.lines().filter(|line| line.starts_with("processor")).count())
                 .unwrap_or(0),
-            "cpu": (1000.0 * (1.0 - idle / total)).round() / 10.0,
+            "cpu": cores.first().map_or(0.0, |core| core.0),
+            "cpus": cores.iter().skip(1)
+                .map(|(busy, system)| json!({"busy": busy, "system": system}))
+                .collect::<Vec<_>>(),
+            "uptime_s": fs::read_to_string("/proc/uptime").ok()
+                .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+                .map_or(0, |seconds| seconds as u64),
             "load": fs::read_to_string("/proc/loadavg")
                 .map(|text| text.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
                 .unwrap_or_default(),
             "mem_total_kb": sysinfo::kb(&meminfo, "MemTotal"),
             "mem_available_kb": sysinfo::kb(&meminfo, "MemAvailable"),
+            "mem_free_kb": sysinfo::kb(&meminfo, "MemFree"),
+            "buffers_kb": sysinfo::kb(&meminfo, "Buffers"),
+            // As htop counts cache: page cache and reclaimable slab, less
+            // shared memory (which cannot be dropped).
+            "cached_kb": (sysinfo::kb(&meminfo, "Cached") + sysinfo::kb(&meminfo, "SReclaimable"))
+                .saturating_sub(sysinfo::kb(&meminfo, "Shmem")),
             "swap_total_kb": sysinfo::kb(&meminfo, "SwapTotal"),
             "swap_free_kb": sysinfo::kb(&meminfo, "SwapFree"),
             "gpu": gpu,
@@ -1259,9 +1338,8 @@ impl Daemon {
             "disk_write_kbs": rate(now.disk.1, before.disk.1, 0.5),
             "swap_in_kbs": rate(now.swap.0, before.swap.0, 4.0),
             "swap_out_kbs": rate(now.swap.1, before.swap.1, 4.0),
-            "processes": processes.len(),
-            "top_cpu": by_cpu.iter().take(8).map(|p| entry(p)).collect::<Vec<_>>(),
-            "top_memory": by_memory.iter().take(8).map(|p| entry(p)).collect::<Vec<_>>(),
+            "processes": list,
+            "units": units,
             "options": options,
         });
         self.sampled = Some(now);

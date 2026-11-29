@@ -5,3 +5,4 @@ pub mod dock_core;
 pub mod page;
 pub mod pixels;
 pub mod store;
+pub mod system;

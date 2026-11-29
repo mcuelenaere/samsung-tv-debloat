@@ -35,6 +35,8 @@ const COLOR_TRACK: u32 = 0x3a_42_52;
 const COLOR_FIELD: u32 = 0x23_2a_37;
 const COLOR_PILL: u32 = 0x23_2a_37;
 const COLOR_PILL_ACTIVE: u32 = 0x3b_4a_66;
+const COLOR_METER_SYSTEM: u32 = 0xff_6b_7a;
+const COLOR_METER_CACHE: u32 = 0x5d_6b_85;
 
 const RAIL_W: i32 = 320;
 const RAIL_ITEM_Y: i32 = 168;
@@ -54,6 +56,10 @@ const RING_GAP: i32 = 6;
 const RING_W: usize = 3;
 const PANEL_SLICE: i32 = 24;
 const PILL_SLICE: i32 = 30;
+/// Meter bars: a pill this high, with ends this wide, so short bars keep
+/// their shape (the big pill's 30 px ends would squash them).
+const BAR_H: i32 = 14;
+const BAR_SLICE: i32 = BAR_H / 2;
 /// Every motion closes this share of its remaining distance per second
 /// (exponentially): quick, then settling without overshoot.
 const SPEED: f64 = 18.0;
@@ -75,6 +81,7 @@ pub enum Event<A> {
 struct Art {
     panel: Vec<u32>,
     pill: Vec<u32>,
+    bar: Vec<u32>,
     ring: Vec<u32>,
     knob: Vec<u32>,
     /// Opaque outside rounded corners: laid over an icon in the colour
@@ -104,6 +111,15 @@ impl Art {
             pill: pixels::panel(
                 pill_side,
                 PILL_SLICE as f32 - 2.0,
+                0xff_ff_ff,
+                1.0,
+                0.0,
+                0,
+                0.0,
+            ),
+            bar: pixels::panel(
+                (2 * BAR_SLICE + 1) as usize,
+                BAR_SLICE as f32 - 0.5,
                 0xff_ff_ff,
                 1.0,
                 0.0,
@@ -171,6 +187,9 @@ pub struct Screen<A> {
     title: Obj,
     status: Obj,
     clip: Obj,
+    /// Clips the parts below the page's pinned top (all of them on a page
+    /// without a table).
+    scroll_clip: Obj,
     ring: Obj,
     highlight: Obj,
     accent: Obj,
@@ -250,6 +269,8 @@ impl<A: Clone + PartialEq> Screen<A> {
             w: width - VIEW_X + 2 * RING_GAP,
             h: height - VIEW_TOP + 2 * RING_GAP,
         });
+        let scroll_clip = rect(0xff_ff_ff);
+        evas_object_clip_set(scroll_clip.raw, clip.raw);
         let mut highlight = rect(0xff_ff_ff);
         highlight.tint([0; 4]);
         let mut accent = rect(COLOR_ACCENT);
@@ -276,6 +297,7 @@ impl<A: Clone + PartialEq> Screen<A> {
             title,
             status,
             clip,
+            scroll_clip,
             ring,
             highlight,
             accent,
@@ -284,6 +306,7 @@ impl<A: Clone + PartialEq> Screen<A> {
                 parts: Vec::new(),
                 focusables: Vec::new(),
                 height: 0,
+                pinned: 0,
             },
             tabs: Vec::new(),
             tab: 0,
@@ -500,13 +523,22 @@ impl<A: Clone + PartialEq> Screen<A> {
         } else {
             0
         };
-        self.scroll.target = page::scroll_to(
-            rect,
-            current,
-            self.view_height(),
-            self.layout.height,
-            SCROLL_MARGIN,
-        ) as f32;
+        // Only what is below the pinned top scrolls, in the room under it.
+        let pinned = self.layout.pinned;
+        if rect.y >= pinned {
+            self.scroll.target = page::scroll_to(
+                Rect {
+                    y: rect.y - pinned,
+                    ..rect
+                },
+                current,
+                self.view_height() - pinned,
+                self.layout.height - pinned,
+                SCROLL_MARGIN.min(page::TABLE_ROW_H),
+            ) as f32;
+        } else if pinned == 0 || !keep_scroll {
+            self.scroll.target = 0.0;
+        }
         let grown = if whole_row {
             rect
         } else {
@@ -566,20 +598,31 @@ impl<A: Clone + PartialEq> Screen<A> {
         let alpha = (eased * 255.0).round() as i32;
         self.clip.tint([alpha; 4]);
         let scroll = self.scroll.now.round() as i32;
+        let pinned = self.layout.pinned;
         let (top, bottom) = (
             scroll - CULL_MARGIN,
             scroll + self.view_height() + CULL_MARGIN,
         );
+        // A page without pinned parts keeps room for rings at its top.
+        let clip_top = VIEW_TOP + pinned - if pinned == 0 { 2 * RING_GAP } else { 0 };
+        self.scroll_clip.place(Bounds {
+            x: VIEW_X - 2 * RING_GAP,
+            y: clip_top,
+            w: self.width - VIEW_X + 2 * RING_GAP,
+            h: self.height - clip_top,
+        });
         let mut created = false;
         for index in 0..self.parts.len() {
             let rect = self.parts[index].rect;
-            let visible = rect.y + rect.h >= top && rect.y <= bottom;
+            let fixed = rect.y < pinned;
+            let visible = fixed || (rect.y + rect.h >= top && rect.y <= bottom);
             if visible && !self.parts[index].created {
                 self.create(index);
                 created = true;
             }
             let part = &mut self.parts[index];
-            let (x, y) = (VIEW_X + rect.x, VIEW_TOP + rect.y - scroll + rise);
+            let shift = if fixed { 0 } else { scroll };
+            let (x, y) = (VIEW_X + rect.x, VIEW_TOP + rect.y - shift + rise);
             for (object, offset) in &mut part.objects {
                 object.set_visible(visible);
                 if visible {
@@ -599,17 +642,19 @@ impl<A: Clone + PartialEq> Screen<A> {
             }
         }
         let [x, y, w, h] = self.ring_box.map(|glide| glide.now.round() as i32);
-        let (x, y) = (VIEW_X + x, VIEW_TOP + y - scroll + rise);
+        let shift = if y < pinned { 0 } else { scroll };
+        let (x, y) = (VIEW_X + x, VIEW_TOP + y - shift + rise);
         self.ring.place(Bounds { x, y, w, h });
         self.ring.tint([self.ring_alpha.now.round() as i32; 4]);
         self.highlight.place(Bounds { x, y, w, h });
         let glow = (self.highlight_alpha.now * 0.07).round() as i32;
         self.highlight.tint([glow; 4]);
+        let inset = (h / 5).min(18);
         self.accent.place(Bounds {
             x,
-            y: y + 18,
+            y: y + inset,
             w: 5,
-            h: (h - 36).max(0),
+            h: (h - 2 * inset).max(0),
         });
         self.accent.tint(premultiplied(
             COLOR_ACCENT,
@@ -872,6 +917,82 @@ impl<A: Clone + PartialEq> Screen<A> {
                     evas_object_show(block);
                     objects.push((Obj::new(block), at(0, 0, w, h)));
                 }
+                Part::Meter(meter) => {
+                    // The bar takes what the label and the value leave.
+                    let middle = |size: i32| (h - size * 5 / 4) / 2;
+                    let name = label(FONT, 22, &meter.label, COLOR_TEXT, 255);
+                    let name_w = kit::advance(name.raw).min(w / 3);
+                    objects.push((name, at(0, middle(22), name_w, 30)));
+                    let text = label(FONT_REGULAR, 22, &meter.text, COLOR_TEXT, 255);
+                    let text_w = kit::advance(text.raw).min(w / 2);
+                    let bar_x = name_w.max(56) + 16;
+                    let bar_w = (w - bar_x - text_w - 16).max(0);
+                    let bar = |color: u32| {
+                        let mut object = Obj::new(sliced(evas, &self.art.bar, BAR_SLICE));
+                        object.tint(premultiplied(color, 255));
+                        object
+                    };
+                    let bar_h = BAR_H;
+                    let bar_y = (h - bar_h) / 2;
+                    objects.push((bar(COLOR_TRACK), at(bar_x, bar_y, bar_w, bar_h)));
+                    // Each segment is a bar from the start to its end, the
+                    // longest first, so later ones lie over earlier ones.
+                    let mut end = 0.0;
+                    let mut bars = Vec::new();
+                    for (fraction, tone) in &meter.segments {
+                        end += fraction.clamp(0.0, 1.0);
+                        bars.push((end.min(1.0), *tone));
+                    }
+                    for (end, tone) in bars.into_iter().rev() {
+                        if end < 0.005 {
+                            continue;
+                        }
+                        let color = match tone {
+                            Tone::Primary => COLOR_ACCENT,
+                            Tone::Danger => COLOR_METER_SYSTEM,
+                            Tone::Normal => COLOR_METER_CACHE,
+                        };
+                        let width = ((bar_w as f32 * end) as i32).max(bar_h);
+                        objects.push((bar(color), at(bar_x, bar_y, width, bar_h)));
+                    }
+                    objects.push((text, at(w - text_w, middle(22), text_w, 30)));
+                }
+                Part::Cells {
+                    cells,
+                    header,
+                    dim,
+                    warn,
+                } => {
+                    let size = page::TABLE_SIZE - if *header { 2 } else { 0 };
+                    let alpha = if *dim { 120 } else { 255 };
+                    for cell in cells {
+                        let (font, color) = if *header {
+                            (FONT, COLOR_MUTED)
+                        } else if *warn {
+                            (FONT_REGULAR, COLOR_DANGER_TEXT)
+                        } else if cell.muted {
+                            (FONT_REGULAR, COLOR_MUTED)
+                        } else {
+                            (FONT_REGULAR, COLOR_TEXT)
+                        };
+                        let text = label(font, size, &cell.text, color, alpha);
+                        if cell.muted {
+                            // Descriptions read from the start: cut the end.
+                            evas_object_text_ellipsis_set(text.raw, 0.0);
+                        }
+                        let width = kit::advance(text.raw).min(cell.w);
+                        let x = if cell.right {
+                            cell.x + cell.w - width
+                        } else {
+                            cell.x
+                        };
+                        let top = (h - size * 5 / 4) / 2;
+                        objects.push((
+                            text,
+                            at(x, top, if cell.right { width } else { cell.w }, size + 8),
+                        ));
+                    }
+                }
                 Part::Field { text, placeholder } => {
                     objects.push((pill(COLOR_FIELD), at(0, 0, w, h)));
                     let (value, color) = if text.is_empty() {
@@ -886,8 +1007,13 @@ impl<A: Clone + PartialEq> Screen<A> {
                 }
             }
             let is_card = matches!(part, Part::Card);
+            let clip = if rect.y < self.layout.pinned {
+                self.clip.raw
+            } else {
+                self.scroll_clip.raw
+            };
             for (object, _) in &objects {
-                evas_object_clip_set(object.raw, self.clip.raw);
+                evas_object_clip_set(object.raw, clip);
                 if is_card {
                     // Cards go under everything else of the page.
                     evas_object_lower(object.raw);

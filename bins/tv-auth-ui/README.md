@@ -145,22 +145,35 @@ running, what the Home key opens), any daemon error, then sections:
 - **Reset**: **Undo all changes** sends `undo` to tv-blockd and tv-patchd:
   everything off, and what they changed put back.
 
+The service and permanent options add what their processes use now (memory,
+swap, CPU) or freed when tv-blockd stopped them, from tv-blockd's `system`
+request, polled every 3 s while the tab is open.
+
 Each switch or chip sends the daemon's whole edited config with `set`
 (`/run/tv-suite/blockd.sock`, `/run/tv-suite/patchd.sock`). See
 `bins/tv-blockd/README.md` and `bins/tv-patchd/README.md`.
 
 ### System
 
-A live view, refreshed every 3 s from tv-blockd's `system` request while the
-tab is open:
-- tiles: CPU (all cores) and load, memory and swap in use, GPU (Mali
-  `dvfs_usage`, averaged); a line with NPU activity, storage and swap IO
-  rates and the process count;
-- **What the tweaks save**: each service and permanent option with its
-  switch, and what its processes use now (memory, swap, CPU), or, once
-  stopped, what they used when tv-blockd stopped them;
-- **Busiest now** and **Largest in memory**: the top eight processes, named
-  by app id where they are apps.
+An htop-style view (`src/system.rs`), refreshed every 3 s from tv-blockd's
+`system` request while the tab is open:
+- under the title: load, uptime, tasks and how many run, failed units,
+  storage and swap IO, NPU activity;
+- meters: one per core (user in blue, system in red), memory (used, then
+  buffers and cache), swap and the GPU (Mali `dvfs_usage`, averaged);
+- chips: **Processes** or **Groups**, the sort (CPU, memory, CPU time, PID,
+  name), and **Kernel threads** (processes, hidden by default) or **Stopped
+  units** (groups);
+- a table whose header stays in place while its rows scroll. **Processes**:
+  PID, state, CPU%, MEM%, RES, SWAP, TIME+, name (app id for apps) and owner.
+  **Groups**: one row per owner (systemd service, app, kernel threads, or
+  "other") with its processes summed and the unit's state and description;
+  OK opens or closes its processes. **Stopped units** adds the units with no
+  process, failed ones first in red.
+
+The selection follows its process or group when the rows re-sort. What each
+option's processes use is on the Tweaks switches, which poll the same request
+while that tab is open.
 
 ### Dock (`org.tvauth.home`)
 
