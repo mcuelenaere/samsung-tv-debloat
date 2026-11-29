@@ -418,7 +418,7 @@ pub fn validate_exit(capture: &Capture, token: &str) -> Result<(String, i32)> {
 
 pub fn random_hex(bytes: usize) -> Result<String> {
     let mut buffer = vec![0u8; bytes];
-    getrandom::getrandom(&mut buffer)
+    getrandom::fill(&mut buffer)
         .map_err(|error| Error::Io(std::io::Error::other(error.to_string())))?;
     Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
 }
