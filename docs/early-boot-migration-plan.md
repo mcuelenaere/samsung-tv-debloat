@@ -3,9 +3,9 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phase 1 steps 1–3 done. Offline steps are host and container
-tested. The marker-only TV run passed on 2026-11-29 and the cache input is
-restored to stock. Step 4 (one-shot handoff) has not started. No further TV
+Status: **Phase 1 done (2026-11-29): offline tests, marker run, watchdog
+acceptance and a one-shot handoff boot with no masks. The cache input is
+stock again (one-shot disarm). Phase 2 has not started. No further TV
 mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
@@ -182,7 +182,62 @@ RebootHandoffTimeout
 - Third timing sample: systemd at 1.23 s, AT-HUB 5.60–11.75 s.
 - **The watchdog is accepted for the handoff test.**
 
-Open for step 4:
+#### Step 4 one-shot handoff boot, no masks (2026-11-29)
+
+Setup:
+- `xkb-handoff-once.sh` (sha256 `628717b5…`) was installed.
+- There was no `early-policy` file and no stop file.
+- The cache was armed and the TV rebooted with `reboot` over SSH.
+- The boot ID changed `8cfe9303…` → `35ce9f03…`, and SSH returned in about
+  16 s.
+
+Evidence (the wall clock is still 0–1 before systemd):
+
+```
+early-hook.log      0 hook pid=188 label=System pid1_label=_ ...
+                    1 armed
+early-init.log      1 policy masks=0 pid=1
+                    1 handoff
+early-watchdog.log  0 watchdog_start
+                    1 real_pid_detected
+                    1795990046 booted
+```
+
+State after boot:
+- PID 1 runs the stock systemd inode (`45843:4704`) with label
+  `System::Privileged`, and its cmdline is `/usr/lib/systemd/systemd`
+  unchanged.
+- `/proc/1/exe` reads `/run/tv-suite/systemd.real`, because the alias was
+  the exec path. Anything that identifies PID 1 by exe path sees the alias.
+- `/usr/lib/systemd/systemd` is no longer covered. Only the two
+  `/run/tv-suite` aliases stay mounted until the next boot.
+- The cache input is back to `20260224_181045`, still mode 644 and label
+  `System`. It is a new inode, because the payload replaces it with `mv`.
+- systemd started at 1.207 s (stock is 1.20–1.24 s); AT-HUB 5.50–10.87 s.
+- Enlightenment came up, `tv-blockd`, `tv-patchd` and `tv-authd` are
+  active, and the watchdog exited after `booted`.
+
+**Phase 1 acceptance is met.** The primitive runs early, real systemd
+continues as PID 1, and the watchdog and one-shot disarm were both shown
+working on the TV before any policy was installed.
+
+Failed units at 198 s match the stock boot's except for
+`appbinary-manager.service`:
+- On this boot it was bus-activated at 4.96 s. tv-blockd's update lock
+  masked it and stopped it at 55 s after boot
+  (`otn_lock: stopped ... appbinary-manager.service`).
+- The stop then hit systemd's 90 s timeout and was killed with SIGKILL at
+  104.5 s (`Result=timeout`).
+- On the stock boot it was not running when tv-blockd masked it.
+
+So this comes from the late-boot policy race that Phases 2–3 are meant to
+close, not from the handoff. It is still a single sample, so it is not
+proven unrelated.
+
+Not yet exercised: `systemctl daemon-reexec` after a handoff (a Phase 2
+check).
+
+Open:
 - Failed units on the stock boot (`8cfe9303…`, at 188 s uptime) match the
   marker boot's list taken at 1078 s, except `media-analytics-service`.
   That unit was not failed at 48 s on the marker boot either, so it fails
