@@ -14,7 +14,11 @@ ln -s /run/booted /run/at-hub-boot.log
 
 hook_delay=0 no_exec=
 case $CASE in
-    handoff) echo 'mask dlogutil.service' > /opt/tv-suite/etc/early-policy ;;
+    handoff)
+        printf 'mask dlogutil.service\nhosts\n' > /opt/tv-suite/etc/early-policy
+        printf '# managed by tv-blockd\n127.0.0.1 localhost\n0.0.0.0 early.example\n' \
+            > /opt/tv-suite/var/hosts-early
+        ;;
     late) hook_delay=1.5 ;;
     disarm-fail) rm /opt/tv-suite/early/cache_version.orig ;;
     stop) touch /opt/tv-suite/early-disabled ;;
@@ -28,6 +32,10 @@ export COLLECT='
     grep -E " /usr/lib/systemd/systemd | /run/tv-suite/" /proc/self/mountinfo > $v/mounts
     readlink /run/systemd/system/dlogutil.service > $v/mask
     test -e /run/tv-suite/early-handoff && touch $v/handoff-marker
+    cp /etc/hosts $v/etc-hosts-early
+    # tv-blockd rewrites its file in place; the early bind must follow.
+    printf "# managed by tv-blockd\n0.0.0.0 late.example\n" > /run/tv-suite/hosts 2>/dev/null &&
+        cp /etc/hosts $v/etc-hosts-late
     true'
 
 # keymap_update.sh, reduced to the eval that consumes the cache value.

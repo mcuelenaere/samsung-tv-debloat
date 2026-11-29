@@ -88,6 +88,9 @@ fn parse_handoff(config: &mut HandoffConfig, args: &[OsString]) -> Result<(), St
             "--unit-dir" => config.unit_dir = next_value(args, &mut index, &name)?,
             "--evidence" => config.evidence = next_value(args, &mut index, &name)?,
             "--handoff-marker" => config.handoff_marker = next_value(args, &mut index, &name)?,
+            "--hosts-source" => config.hosts_source = next_value(args, &mut index, &name)?,
+            "--hosts-file" => config.hosts_file = next_value(args, &mut index, &name)?,
+            "--hosts-target" => config.hosts_target = next_value(args, &mut index, &name)?,
             _ => return Err(format!("unknown handoff argument {name}")),
         }
         index += 1;
@@ -115,7 +118,7 @@ fn parse_watchdog(config: &mut WatchdogConfig, args: &[OsString]) -> Result<(), 
 fn fatal_usage(error: &str) -> ! {
     eprintln!("tv-early-init: {error}");
     eprintln!(
-        "usage: tv-early-init handoff [--real P --cover P --policy P --unit-dir D --evidence P --handoff-marker P]   (test mode; as PID 1 with any other argv: production handoff)\n\
+        "usage: tv-early-init handoff [--real P --cover P --policy P --unit-dir D --evidence P --handoff-marker P --hosts-source P --hosts-file P --hosts-target P]   (test mode; as PID 1 with any other argv: production handoff)\n\
          tv-early-init watchdog [--real P --boot-marker P --evidence P --handoff-secs N --boot-secs N]"
     );
     std::process::exit(2)
