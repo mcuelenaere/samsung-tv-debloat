@@ -227,8 +227,9 @@ keeps a unit stopped), and per option the processes it covers (its units' cgroup
 process names) with their memory and CPU. The GPU figure averages Mali's
 `dvfs_usage` (load over its last 20 ms, so one read is mostly 0), sampled
 every 25 ms by a thread that runs only while the System tab asks; the NPU
-has no load counter, so its activity is the `triv2` interrupt rate from
-`/proc/interrupts`. A process's owner is `kernel` for kernel threads, else
+figure is the share of its cores' time spent running requests, from each
+Trinity core's `stat/app_status_kernel` table (runs × average latency per
+request, under `/sys/bus/platform/drivers/triv2`). A process's owner is `kernel` for kernel threads, else
 the innermost `.service` on its `name=systemd` cgroup line, else its app (id
 from `app_launcher -S`, or package from a `User::Pkg::` SMACK label), else
 its parent's owner; `other` is what reaches PID 1 without one (launchpad,

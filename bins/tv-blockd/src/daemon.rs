@@ -249,6 +249,27 @@ static GPU_SUM: AtomicU64 = AtomicU64::new(0);
 static GPU_COUNT: AtomicU64 = AtomicU64::new(0);
 static GPU_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// The NPU's cores (Trinity `triv2` devices) and what each request has run
+/// on them, or `None` without one.
+fn npu_requests() -> Option<(usize, BTreeMap<String, u64>)> {
+    let mut cores = 0;
+    let mut requests = BTreeMap::new();
+    for entry in fs::read_dir("/sys/bus/platform/drivers/triv2")
+        .ok()?
+        .flatten()
+    {
+        let Ok(text) = fs::read_to_string(entry.path().join("stat/app_status_kernel")) else {
+            continue;
+        };
+        cores += 1;
+        let core = entry.file_name().to_string_lossy().into_owned();
+        for (key, us) in sysinfo::npu_requests(&text) {
+            requests.insert(format!("{core}/{key}"), us);
+        }
+    }
+    (cores > 0).then_some((cores, requests))
+}
+
 fn gpu_sampler() {
     loop {
         if unix_now() > GPU_UNTIL.load(Ordering::Relaxed) {
@@ -1233,8 +1254,8 @@ struct Sample {
     disk: (u64, u64),
     /// Pages swapped in and out.
     swap: (u64, u64),
-    /// NPU (Trinity) interrupts so far.
-    npu: Option<u64>,
+    /// NPU (Trinity) cores, and the time each request has run on them.
+    npu: Option<(usize, BTreeMap<String, u64>)>,
 }
 
 struct Process {
@@ -1414,9 +1435,7 @@ impl Daemon {
                     sysinfo::vmstat(&vmstat, "pswpin"),
                     sysinfo::vmstat(&vmstat, "pswpout"),
                 ),
-                npu: fs::read_to_string("/proc/interrupts")
-                    .ok()
-                    .and_then(|text| sysinfo::interrupts(&text, "triv2")),
+                npu: npu_requests(),
             }
         };
         GPU_UNTIL.store(unix_now() + 10, Ordering::Relaxed);
@@ -1580,10 +1599,19 @@ impl Daemon {
         let count = GPU_COUNT.swap(0, Ordering::Relaxed);
         let sum = GPU_SUM.swap(0, Ordering::Relaxed);
         let gpu = (count > 0).then(|| (sum as f64 / count as f64).round() as u64);
-        let npu = now
-            .npu
-            .zip(before.npu)
-            .map(|(now, was)| (now.saturating_sub(was) as f64 / seconds).round());
+        // Percent of the NPU cores' time spent running requests.
+        let npu = now.npu.as_ref().map(|(cores, requests)| {
+            let was = before.npu.as_ref().map(|(_, was)| was);
+            let busy: u64 = requests
+                .iter()
+                .map(|(key, us)| {
+                    us.saturating_sub(was.and_then(|was| was.get(key)).copied().unwrap_or(0))
+                })
+                .sum();
+            (busy as f64 / (seconds * 10_000.0 * *cores as f64))
+                .min(100.0)
+                .round()
+        });
         let system = json!({
             "cores": fs::read_to_string("/proc/cpuinfo")
                 .map(|text| text.lines().filter(|line| line.starts_with("processor")).count())
@@ -1610,7 +1638,7 @@ impl Daemon {
             "swap_total_kb": sysinfo::kb(&meminfo, "SwapTotal"),
             "swap_free_kb": sysinfo::kb(&meminfo, "SwapFree"),
             "gpu": gpu,
-            "npu_per_s": npu,
+            "npu": npu,
             "disk_read_kbs": rate(now.disk.0, before.disk.0, 0.5),
             "disk_write_kbs": rate(now.disk.1, before.disk.1, 0.5),
             "swap_in_kbs": rate(now.swap.0, before.swap.0, 4.0),

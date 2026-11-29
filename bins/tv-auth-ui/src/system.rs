@@ -507,7 +507,16 @@ pub fn page<A: Clone>(
     }
 }
 
-/// CPU (user and system) and memory (used, then cache).
+/// A meter for a processor's load (percent), when tv-blockd measured it.
+fn load(label: &str, percent: Option<f64>) -> Option<Meter> {
+    percent.map(|percent| Meter {
+        label: label.into(),
+        segments: vec![((percent / 100.0) as f32, Tone::Primary)],
+        text: format!("{percent:.0}%"),
+    })
+}
+
+/// CPU (user and system), memory (used, then cache), then GPU and NPU.
 fn meters<A>(system: &Value) -> Block<A> {
     let kb = |key: &str| system[key].as_u64().unwrap_or(0);
     let gb = |kb: u64| format!("{:.1} GB", kb as f64 / 1_048_576.0);
@@ -517,24 +526,24 @@ fn meters<A>(system: &Value) -> Block<A> {
     let cache = kb("buffers_kb") + kb("cached_kb");
     let used = total.saturating_sub(kb("mem_free_kb") + cache);
     let share = |part: u64| part as f32 / total.max(1) as f32;
-    Block::Meters {
-        columns: 2,
-        meters: vec![
-            Meter {
-                label: "CPU".into(),
-                segments: vec![
-                    (((busy - kernel) / 100.0) as f32, Tone::Primary),
-                    ((kernel / 100.0) as f32, Tone::Danger),
-                ],
-                text: format!("{busy:.0}%"),
-            },
-            Meter {
-                label: "Memory".into(),
-                segments: vec![(share(used), Tone::Primary), (share(cache), Tone::Normal)],
-                text: format!("{} of {} in use", gb(used), gb(total)),
-            },
-        ],
-    }
+    let mut meters = vec![
+        Meter {
+            label: "CPU".into(),
+            segments: vec![
+                (((busy - kernel) / 100.0) as f32, Tone::Primary),
+                ((kernel / 100.0) as f32, Tone::Danger),
+            ],
+            text: format!("{busy:.0}%"),
+        },
+        Meter {
+            label: "Memory".into(),
+            segments: vec![(share(used), Tone::Primary), (share(cache), Tone::Normal)],
+            text: format!("{} of {} in use", gb(used), gb(total)),
+        },
+    ];
+    meters.extend(load("GPU", system["gpu"].as_f64()));
+    meters.extend(load("NPU", system["npu"].as_f64()));
+    Block::Meters { columns: 2, meters }
 }
 
 /// A running program: its owner, name and what it does.
@@ -1031,10 +1040,10 @@ fn table_summary(system: &Value, processes: &[Process]) -> String {
         ),
         format!("swap {} / {} KB/s", kbs("swap_in_kbs"), kbs("swap_out_kbs")),
     ];
-    match system["npu_per_s"].as_f64() {
-        None => {}
-        Some(0.0) => parts.push("NPU idle".into()),
-        Some(rate) => parts.push(format!("NPU {rate:.0} irq/s")),
+    for (label, key) in [("GPU", "gpu"), ("NPU", "npu")] {
+        if let Some(percent) = system[key].as_f64() {
+            parts.push(format!("{label} {percent:.0}%"));
+        }
     }
     parts.join(" \u{00b7} ")
 }
@@ -1184,7 +1193,7 @@ mod tests {
             "cpus": [{"busy": 30.0, "system": 10.0}, {"busy": 5.0, "system": 1.0}],
             "mem_total_kb": 2_000_000, "mem_free_kb": 500_000, "buffers_kb": 100_000,
             "cached_kb": 400_000, "swap_total_kb": 1_048_576, "swap_free_kb": 524_288,
-            "gpu": 11, "load": "1.0 0.5 0.2", "uptime_s": 7_500,
+            "gpu": 11, "npu": 40, "load": "1.0 0.5 0.2", "uptime_s": 7_500,
             "labels": {"com.samsung.tv.home.media": "HomeMedia", "org.example.kodi": "Kodi"},
             "processes": [
                 process(490, "avocd", 2.6, 10_000, "avocd-launcher.service", 1),
