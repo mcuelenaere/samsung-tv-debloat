@@ -460,7 +460,10 @@ fn reconcile_early_policy(config: &Config, report: &mut Report) {
     match written {
         Ok(()) => log(&format!(
             "early policy: {} masks",
-            policy.lines().filter(|line| line.starts_with("mask ")).count()
+            policy
+                .lines()
+                .filter(|line| line.starts_with("mask "))
+                .count()
         )),
         Err(error) => report.errors.push(format!("early policy: {error}")),
     }
@@ -657,7 +660,9 @@ impl Daemon {
             // Without the redirects: tv-patchd is not up yet when this is bound.
             let early = policy::hosts_file(&original_hosts(), &[], &blocked);
             if let Err(error) = save_early_hosts(&early) {
-                report.errors.push(format!("write {}: {error}", services::EARLY_HOSTS));
+                report
+                    .errors
+                    .push(format!("write {}: {error}", services::EARLY_HOSTS));
             }
             self.written_hosts = Some(content);
         }

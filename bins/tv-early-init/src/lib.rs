@@ -5,8 +5,8 @@
 
 use std::ffi::{CString, OsString};
 use std::fs;
-use std::io::Write;
 use std::io::Read;
+use std::io::Write;
 use std::os::raw::{c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -224,7 +224,8 @@ pub fn handoff(config: &HandoffConfig) -> ! {
 /// Validate tv-blockd's persisted hosts file and copy it to the live path.
 /// Nothing is written unless the source is a marked, bounded regular file.
 pub fn stage_hosts(source: &Path, file: &Path) -> Result<(), String> {
-    let metadata = fs::metadata(source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let metadata =
+        fs::metadata(source).map_err(|error| format!("{}: {error}", source.display()))?;
     if !metadata.is_file() || metadata.len() > MAX_HOSTS_BYTES {
         return Err(format!("{}: not a bounded regular file", source.display()));
     }
@@ -267,17 +268,26 @@ fn apply_hosts(config: &HandoffConfig) -> Result<bool, String> {
 }
 
 fn bind(source: &Path, target: &Path) -> Result<(), String> {
-    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
-    let target = CString::new(target.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
+    let source =
+        CString::new(source.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
+    let target =
+        CString::new(target.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
     #[cfg(target_os = "linux")]
     {
         let result = unsafe {
-            mount(source.as_ptr(), target.as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null())
+            mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                MS_BIND,
+                std::ptr::null(),
+            )
         };
         if result == 0 {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(format!("bind: {}", std::io::Error::last_os_error()))
         }
-        return Err(format!("bind: {}", std::io::Error::last_os_error()));
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -293,10 +303,8 @@ fn exec_or_reboot(config: &HandoffConfig, detached: bool) -> ! {
     let _ = append_evidence(&config.evidence, "real_alias_exec_failed");
     // Only a successful detach proves that cover is the stock binary rather
     // than this wrapper itself. Never re-exec the wrapper in a failure loop.
-    if detached {
-        if exec(&config.cover, &config.argv).is_ok() {
-            unreachable!("successful exec cannot return")
-        }
+    if detached && exec(&config.cover, &config.argv).is_ok() {
+        unreachable!("successful exec cannot return")
     }
     let _ = append_evidence(&config.evidence, "all_exec_failed_reboot");
     reboot_forever()
@@ -327,9 +335,10 @@ fn detach(cover: &Path) -> Result<(), String> {
     {
         let result = unsafe { umount2(path.as_ptr(), MNT_DETACH) };
         if result == 0 {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
         }
-        return Err(std::io::Error::last_os_error().to_string());
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -470,9 +479,10 @@ pub fn reboot_kernel() -> Result<(), String> {
         unsafe { sync() };
         let result = unsafe { reboot(RB_AUTOBOOT) };
         if result == 0 {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().to_string())
         }
-        return Err(std::io::Error::last_os_error().to_string());
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -574,7 +584,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), content);
         fs::write(&source, format!("{HOSTS_MARKER}short\n")).unwrap();
         stage_hosts(&source, &file).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{HOSTS_MARKER}short\n"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("{HOSTS_MARKER}short\n")
+        );
     }
 
     #[test]
