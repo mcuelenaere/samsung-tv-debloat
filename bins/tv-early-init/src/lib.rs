@@ -20,6 +20,9 @@ pub const EVIDENCE: &str = "/opt/tv-suite/var/early-init.log";
 pub const HANDOFF_MARKER: &str = "/run/tv-suite/early-handoff";
 pub const BOOT_MARKER: &str = "/run/at-hub-boot.log";
 pub const WATCHDOG_STARTED: &str = "/run/tv-suite/early-watchdog";
+/// The wrapper's step trace on tmpfs: independent of /opt, and copied into the
+/// watchdog's evidence when a handoff times out.
+pub const TRACE: &str = "/run/tv-suite/early-init.trace";
 /// tv-blockd's last generated hosts file, persisted for the next boot.
 pub const HOSTS_SOURCE: &str = "/opt/tv-suite/var/hosts-early";
 /// tv-blockd's live hosts file. The wrapper creates it, so tv-blockd's
@@ -153,6 +156,7 @@ pub struct HandoffConfig {
     pub hosts_source: PathBuf,
     pub hosts_file: PathBuf,
     pub hosts_target: PathBuf,
+    pub trace: PathBuf,
     /// Original argv, forwarded to real init. `daemon-reexec` passes
     /// `--deserialize <fd>` and must not lose it if the cover is still present.
     pub argv: Vec<OsString>,
@@ -170,6 +174,7 @@ impl Default for HandoffConfig {
             hosts_source: HOSTS_SOURCE.into(),
             hosts_file: HOSTS_FILE.into(),
             hosts_target: HOSTS_TARGET.into(),
+            trace: TRACE.into(),
             argv: vec![SYSTEMD_COVER.into()],
         }
     }
@@ -178,11 +183,18 @@ impl Default for HandoffConfig {
 /// Run the handoff. This function never returns: every outcome ends in exec of
 /// real init or a reboot request. Policy failure must not strand PID 1.
 pub fn handoff(config: &HandoffConfig) -> ! {
+    let step = |name: &str| trace(&config.trace, name);
+    step("start");
     let result = fs::metadata(&config.real)
         .map_err(|error| format!("real init {}: {error}", config.real.display()))
-        .and_then(|_| load_policy(&config.policy))
+        .and_then(|_| {
+            step("real_ok");
+            load_policy(&config.policy)
+        })
         .and_then(|policy| {
+            step("policy_loaded");
             apply_policy(&config.unit_dir, &policy)?;
+            step("masks_applied");
             append_evidence(
                 &config.evidence,
                 &format!(
@@ -191,6 +203,7 @@ pub fn handoff(config: &HandoffConfig) -> ! {
                     std::process::id()
                 ),
             )?;
+            step("evidence_written");
             // After the masks, and independent of them: a hosts failure only
             // means the late reconciler mounts it, as before.
             if policy.hosts {
@@ -200,6 +213,7 @@ pub fn handoff(config: &HandoffConfig) -> ! {
                     Err(error) => format!("hosts_error {error}"),
                 };
                 let _ = append_evidence(&config.evidence, &outcome);
+                step("hosts_done");
             }
             Ok(())
         });
@@ -216,9 +230,21 @@ pub fn handoff(config: &HandoffConfig) -> ! {
             false
         }
     };
+    step("detach_done");
     write_marker(&config.handoff_marker);
     let _ = append_evidence(&config.evidence, "handoff");
+    step("exec");
     exec_or_reboot(config, detached)
+}
+
+/// One line per wrapper step, stamped with the uptime: the first diagnostic
+/// that survives an /opt that is not writable or not answering.
+fn trace(path: &Path, step: &str) {
+    let uptime = fs::read_to_string("/proc/uptime").unwrap_or_default();
+    let uptime = uptime.split_whitespace().next().unwrap_or("?");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{uptime} {step}");
+    }
 }
 
 /// Validate tv-blockd's persisted hosts file and copy it to the live path.
@@ -384,6 +410,8 @@ pub struct WatchdogConfig {
     pub evidence: PathBuf,
     /// Written on start; the early shell waits for it before covering systemd.
     pub started: PathBuf,
+    /// The wrapper's step trace, copied into the evidence on a timeout.
+    pub trace: PathBuf,
     pub pid: u32,
     /// Test-only PID-exe substitute; production always reads `/proc/<pid>/exe`.
     pub exe_override: Option<PathBuf>,
@@ -403,6 +431,7 @@ impl Default for WatchdogConfig {
             boot_marker: BOOT_MARKER.into(),
             evidence: "/opt/tv-suite/var/early-watchdog.log".into(),
             started: WATCHDOG_STARTED.into(),
+            trace: TRACE.into(),
             pid: 1,
             exe_override: None,
             handoff_timeout: Duration::from_secs(15),
@@ -501,8 +530,34 @@ fn timeout(
     reboot: &mut impl FnMut(WatchdogOutcome),
 ) -> WatchdogOutcome {
     let _ = append_evidence(&config.evidence, &format!("{outcome:?}"));
+    diagnose(config);
     reboot(outcome);
     outcome
+}
+
+/// Before rebooting, record where PID 1 is stuck and how far the wrapper got.
+/// tmpfs and the kernel's view are lost with the reboot; the evidence file
+/// (synced by the reboot) is not.
+fn diagnose(config: &WatchdogConfig) {
+    let one_line = |text: String| text.trim().replace('\n', " | ");
+    for name in ["wchan", "syscall", "stack"] {
+        let text = fs::read_to_string(format!("/proc/{}/{name}", config.pid))
+            .unwrap_or_else(|error| format!("<{error}>"));
+        let text: String = one_line(text).chars().take(1500).collect();
+        let _ = append_evidence(&config.evidence, &format!("diag {name} {text}"));
+    }
+    let state = fs::read_to_string(format!("/proc/{}/status", config.pid))
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find(|line| line.starts_with("State:"))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let _ = append_evidence(&config.evidence, &format!("diag {state}"));
+    let trace = fs::read_to_string(&config.trace).unwrap_or_else(|error| format!("<{error}>"));
+    let _ = append_evidence(&config.evidence, &format!("diag trace {}", one_line(trace)));
 }
 
 /// Request a restart directly from the kernel. The caller decides whether a
@@ -554,6 +609,7 @@ mod tests {
             boot_marker: dir.join("booted"),
             evidence: dir.join("watchdog.log"),
             started: dir.join("started"),
+            trace: dir.join("trace"),
             pid: std::process::id(),
             exe_override: None,
             handoff_timeout: Duration::from_millis(20),
@@ -634,6 +690,9 @@ mod tests {
         assert_eq!(outcome, WatchdogOutcome::RebootHandoffTimeout);
         assert_eq!(calls, [WatchdogOutcome::RebootHandoffTimeout]);
         assert!(config.started.exists());
+        let evidence = fs::read_to_string(&config.evidence).unwrap();
+        assert!(evidence.contains("diag wchan "), "{evidence}");
+        assert!(evidence.contains("diag trace <"), "{evidence}");
     }
 
     #[test]

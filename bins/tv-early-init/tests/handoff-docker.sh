@@ -98,6 +98,9 @@ grep -q 'policy masks=1' "$out/early-init.log"
 grep -q 'hosts mounted' "$out/early-init.log"
 grep -qx '0.0.0.0 early.example' "$out/etc-hosts-early"   # PID 1 sees the early hosts
 grep -qx '0.0.0.0 late.example' "$out/etc-hosts-late"     # in-place rewrite followed
+for step in start real_ok policy_loaded masks_applied evidence_written hosts_done detach_done exec; do
+    grep -q " $step\$" "$out/early-init.trace"
+done
 test "$(cat "$out/mask")" = /dev/null
 test -e "$out/handoff-marker"
 ! grep -q ' /usr/lib/systemd/systemd ' "$out/mounts"    # cover detached
@@ -126,6 +129,9 @@ armed                                                     # untouched
 # reboot(2) in a non-initial PID namespace only kills that namespace's init.
 e2e hang --cap-add SYS_BOOT
 grep -q RebootHandoffTimeout "$out/early-watchdog.log"
+grep -q 'diag wchan ' "$out/early-watchdog.log"                # where PID 1 sat
+grep -q 'diag State:' "$out/early-watchdog.log"
+grep -q 'diag trace ' "$out/early-watchdog.log"
 ! grep -q reboot_syscall_failed "$out/early-watchdog.log"
 test "$elapsed" -lt 40
 grep -q armed "$out/early-hook.log"
