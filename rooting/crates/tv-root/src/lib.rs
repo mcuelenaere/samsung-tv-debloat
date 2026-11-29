@@ -38,6 +38,20 @@ mod payload_tests {
         assert!(locale < export && export < sort);
     }
 
+    /// `for row in $(sed ...)` splits plan rows like `path sha` into separate
+    /// words; rows must be read line by line.
+    #[test]
+    fn setup_driver_reads_plan_rows_line_by_line() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let code: String = driver
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!code.contains(" in $("), "word-splitting loop in driver");
+        assert_eq!(code.matches("done 3<<EOF").count(), 4);
+    }
+
     #[test]
     fn setup_driver_refuses_vetro_before_changing_anything() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");

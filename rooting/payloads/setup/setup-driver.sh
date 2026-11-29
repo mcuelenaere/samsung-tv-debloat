@@ -84,12 +84,16 @@ do
     [ -n "$expected" ] || fail "missing plan hash for $path"
     [ "$(sha_file "$ROOT/$path")" = "$expected" ] || fail "staged hash mismatch: $path"
 done
-for expected_line in $(sed -n 's/^verify //p' "$PLAN"); do
-    path=${expected_line% *}
-    expected=${expected_line##* }
+# Plan rows are read one line at a time from fd 3. `for x in $(...)` would
+# split every row on spaces, and fd 3 keeps the commands in a loop body from
+# consuming the rows on stdin.
+while read -r path expected <&3; do
+    [ -n "$path" ] || continue
     [ -f "$ROOT/$path" ] || fail "missing staged file: $path"
     [ "$(sha_file "$ROOT/$path")" = "$expected" ] || fail "staged hash mismatch: $path"
-done
+done 3<<EOF
+$(sed -n 's/^verify //p' "$PLAN")
+EOF
 
 # Vetro's blocker and tv-blockd both rewrite /etc/hosts and fight over it,
 # and Vetro's root runtime overlaps this suite. Refuse before changing anything.
@@ -125,10 +129,8 @@ fi
 
 # Install components in the fixed reviewed order, using the same tv-pkg path
 # later updates use. The first package is Dropbear and tv-pkg support files.
-for line in $(sed -n 's/^package //p' "$PLAN"); do
-    set -- $line
-    id=$1
-    path=$2
+while read -r id path _ <&3; do
+    [ -n "$id" ] || continue
     "$RUN/tv-pkg" install "$ROOT/$path" $ADOPT || fail "tv-pkg install failed: $id"
     "$RUN/tv-pkg" status "$id" >/dev/null || fail "installed component unhealthy: $id"
     # The UI TPK is installed through tv-authd, so enroll trust as soon as the
@@ -140,7 +142,9 @@ for line in $(sed -n 's/^package //p' "$PLAN"); do
         "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
         systemctl try-restart tv-authd.service >/dev/null 2>&1 || true
     fi
-done
+done 3<<EOF
+$(sed -n 's/^package //p' "$PLAN")
+EOF
 
 # Guarded persistence is deliberately last.
 stage=/opt/tv-deploy/setup-$$
@@ -158,10 +162,8 @@ target_hook_sha=$(sha_file "$ROOT/$hook_path")
 cp "$ROOT/$apply_path" "$stage/tv-apply.sh"
 cp "$ROOT/$hook_path" "$stage/parseinfo.sh"
 unit_rows=
-for line in $(sed -n 's/^persistence_unit //p' "$PLAN"); do
-    set -- $line
-    path=$1
-    target=$2
+while read -r path target <&3; do
+    [ -n "$path" ] || continue
     name=${path##*/}
     cp "$ROOT/$path" "$stage/$name"
     live=/opt/tv-units/$name
@@ -172,7 +174,9 @@ for line in $(sed -n 's/^persistence_unit //p' "$PLAN"); do
     else
         unit_rows="$name:$accepted:$target"
     fi
-done
+done 3<<EOF
+$(sed -n 's/^persistence_unit //p' "$PLAN")
+EOF
 [ "$(sha_file "$stage/parseinfo.sh")" = "$target_hook_sha" ] || fail "staged hook changed"
 accepted_hook_sha=$(sha_file /opt/etc/parseinfo.sh)
 ACTION=install \
@@ -189,10 +193,12 @@ done
 [ -S /run/tv-auth/broker.sock ] || fail "broker socket missing"
 [ -d /opt/usr/apps/org.tvauth.ui ] || fail "UI package is not registered"
 [ -e /run/tv-auth/ui-bin/tv-auth-ui ] || fail "UI alias is not mounted"
-for line in $(sed -n 's/^package //p' "$PLAN"); do
-    set -- $line
-    "$RUN/tv-pkg" status "$1" >/dev/null || fail "post-install status failed: $1"
-done
+while read -r id _ <&3; do
+    [ -n "$id" ] || continue
+    "$RUN/tv-pkg" status "$id" >/dev/null || fail "post-install status failed: $id"
+done 3<<EOF
+$(sed -n 's/^package //p' "$PLAN")
+EOF
 
 {
     printf 'setup completed %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
