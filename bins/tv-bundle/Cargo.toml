@@ -9,7 +9,7 @@ description = "Reproducible .tvpkg component and setup-bundle builder"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

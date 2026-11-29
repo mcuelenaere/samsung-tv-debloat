@@ -17,7 +17,7 @@ rustix = { version = "1", default-features = false, features = ["std", "net", "e
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
-sha2 = "0.10"
+sha2 = "0.11"
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2"] }
 tv-proto.workspace = true
 tv-ssh-key.workspace = true
