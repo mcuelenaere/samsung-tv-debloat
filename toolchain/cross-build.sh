@@ -16,6 +16,12 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# The containers build as root under CARGO_TARGET_DIR=target/cross-<flavor>.
+# Pre-create target/ as the host user so that root owns only the cross-<flavor>
+# subdir, not target/ itself; a later non-root `cargo build` in this checkout
+# can then still create target/debug and target/release beside it. (Docker
+# Desktop maps mount ownership to the host, so this only matters on Linux.)
+mkdir -p "$ROOT/target"
 # Tizen version whose library interfaces the stubs reproduce.
 TV_STUBS=tizen-6.5
 flavor=${1:?usage: cross-build.sh musl|gnueabi <cargo args...>}
