@@ -3,12 +3,12 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phases 1–4 done on the TV (2026-11-29). One armed boot applied
-the generated 39-unit policy and the early `/etc/hosts` bind. The branch's
-tv-blockd and tv-early-init are deployed on tv-living. The cache input is
-stock (one-shot disarm), so a normal boot still uses tv-blockd's late masks
-and late hosts mount. Phase 5 (persistent arming) has not started. No
-further TV mutation or reboot is approved by this document.**
+Status: **Phases 1–5 done on the TV (2026-11-29). tv-living runs
+persistent mode through `rooting/payloads/early/deploy.sh`. Every boot
+disarms itself before its first mount, and the watchdog re-arms only after
+the AT-HUB marker. Pending: one cold boot without a PC (power cycle).
+`deploy.sh disable` or the `/opt/tv-suite/early-disabled` stop file returns
+the TV to stock boots.**
 
 ## Goal and boundaries
 
@@ -479,6 +479,62 @@ Armed boot (`286e32fa…`):
   option toggles, global undo, daemon reexec, and boot without a PC.
 - Repeat coordinated cold boots, then enable the payload persistently.
 - Keep AT-HUB service supervision and recovery rather than replacing everything.
+
+### Phase 5 implementation and TV result (2026-11-29)
+
+Persistent mode keeps the recovery contract:
+- The hook still restores the stock cache value before its first mount on
+  every boot.
+- With `/opt/tv-suite/early/persistent`, it starts the watchdog with
+  `--rearm cache_version.armed cache_version.txt`. The watchdog writes the
+  armed value back (atomic, fsynced) only after `booted`.
+- A hung boot (watchdog reboot), a failed boot or a power loss before the
+  marker is therefore followed by a stock boot, and stays stock until
+  someone re-arms.
+- Re-arming at `real_pid_detected` was rejected: a boot that breaks after
+  systemd starts would loop.
+- The hook keeps one 64 KiB generation of each evidence log.
+
+`rooting/payloads/early/deploy.sh` (`TV_HOST` required) provides `check`,
+`install`, `arm`, `persist`, `disable`, `enable`, `status` and
+`uninstall`. It:
+- refuses any build other than `T-PTMDEUC-REL-202602250226`;
+- checks the SHA-256 of `init.wrapper`, `keymap_update.sh`,
+  `run_enlightenment.sh` and `systemd`;
+- installs `/opt/tv-suite/early` as root 0700 with files at 0600 (the binary
+  0700, label `System::Tools`);
+- saves the stock cache value only while the cache is stock;
+- renames last, so an interrupted install leaves the previous files whole;
+- only arms from an explicit `arm`/`persist`.
+
+Container tests (13 cases) add:
+- persistent re-arm after a good boot;
+- no re-arm after a watchdog reboot (the cache is a volume, so it is checked
+  after the container is killed);
+- a missing binary (`watchdog_alias_failed`, stock boot);
+- a corrupt policy (`policy_error`, fail-open).
+
+Unit tests cover re-arm on good and hung boots and a bad armed value.
+
+On tv-living:
+- The re-arm path was first rehearsed without a reboot (`CAP_SYS_BOOT`
+  dropped, label `System`, `/run` alias, scratch cache).
+
+| Boot | Setup | Result |
+|---|---|---|
+| `4a02800f…` | `deploy.sh install` + `persist`, reboot | `armed`; `policy masks=39`, `hosts mounted`, `handoff`; `booted`, `rearmed` at about 12 s; 39 masked, hosts bound, no cover |
+| `ff61fa04…` | reboot, no intervention | same again: the loop sustains itself |
+| `5d1e4ef7…` | policy corrupted just before reboot | `policy_error invalid policy line 2`, `handoff`, `booted`, `rearmed`; no early masks or hosts; tv-blockd regenerated the 39-mask policy and masked and mounted late |
+| `2c73c171…` | stop file with the cache armed | no hook evidence for this boot, cache still armed, no aliases, stock PID 1, Home and tv-blockd up |
+
+Then `deploy.sh enable` removed the stop file, so persistent mode is live.
+
+Not re-tested in Phase 5:
+- **Option toggles and `daemon-reexec`:** passed in Phases 3–4 with the same
+  wrapper logic.
+- **Global undo:** not run live. Its early-boot effect is covered by
+  tv-blockd's unit test: with every option off, the policy has no masks and
+  no `hosts`.
 
 ## Explicitly out of scope
 

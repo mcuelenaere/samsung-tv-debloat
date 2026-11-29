@@ -66,6 +66,23 @@ outside UEP's checked prefixes.
 under a simulated `init.wrapper`. It covers handoff, late arrival, disarm
 failure, the stop file, and a hung wrapper rebooted by the watchdog.
 
-Do not turn the marker payload into a handoff by editing it in place. Arm the
-cache with the handoff payload only for an explicit, coordinated test, and only
-after the marker results and measured watchdog deadlines are in.
+Do not turn the marker payload into a handoff by editing it in place.
+
+## Installing and persistent mode
+
+`deploy.sh` installs and controls everything over SSH. It never reboots.
+
+```sh
+bins/tv-early-init/build-armv7.sh
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh check
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh install
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh persist   # or `arm` for one boot
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh status
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh disable   # back to stock boots
+```
+
+In persistent mode each boot still disarms itself before its first mount. The
+watchdog re-arms the next boot only after the AT-HUB marker shows this one
+succeeded. After any failed, hung or interrupted boot, the TV therefore boots
+stock and stays stock until `persist` is run again. The
+`/opt/tv-suite/early-disabled` stop file makes the hook do nothing at all.
