@@ -4,8 +4,8 @@
 # versions, and imports, so --as-needed links of our binaries record the same
 # DT_NEEDED entries and symbol versions as against the real libraries.
 set -eu
-syms_dir=${1:?usage: build.sh <tizen-X/firmware> <outdir>}
-out=${2:?usage: build.sh <tizen-X/firmware> <outdir>}
+syms_dir=${1:?usage: build.sh <tizen-X> <outdir>}
+out=${2:?usage: build.sh <tizen-X> <outdir>}
 needed=$out/.needed
 mkdir -p "$needed"
 for syms in "$syms_dir"/*.syms; do

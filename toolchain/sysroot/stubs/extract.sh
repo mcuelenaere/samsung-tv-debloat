@@ -1,11 +1,11 @@
 #!/bin/sh
 # Write *.syms for the real TV libraries in $1 (fetch-tv-sysroot.sh output)
-# into $2, one directory per system: tizen-<version>/<firmware>.
+# into $2, one directory per Tizen version (tizen-<version>).
 # One "<tag> <value>" per line: S soname, N needed library, T exported
 # function (name[@@version]), U non-weak import (name[@version]).
 # Needs arm-linux-gnueabi binutils, e.g. in the cross-build.sh gnueabi image.
 set -eu
-out=${2:?usage: extract.sh <tv-6.5/usr/lib> <tizen-X/firmware>}
+out=${2:?usage: extract.sh <tv-6.5/usr/lib> <tizen-X>}
 mkdir -p "$out"
 for so in "$1"/*.so; do
     {

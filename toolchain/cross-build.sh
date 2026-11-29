@@ -16,8 +16,8 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-# Firmware whose library interfaces the stubs reproduce.
-TV_STUBS=tizen-6.5/T-PTMDEUC-REL-202602250226
+# Tizen version whose library interfaces the stubs reproduce.
+TV_STUBS=tizen-6.5
 flavor=${1:?usage: cross-build.sh musl|gnueabi <cargo args...>}
 shift
 
