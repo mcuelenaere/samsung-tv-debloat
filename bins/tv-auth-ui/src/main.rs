@@ -1554,7 +1554,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
         switch(
             "otn_lock",
             "Keep automatic updates off",
-            "Switches the TV's auto-update setting back off whenever it is turned on",
+            "Keeps Samsung's update settings, services and download markers off; USB and manual updates may not work",
             config["otn_lock"] == true,
         ),
         switch(
