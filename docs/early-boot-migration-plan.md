@@ -3,9 +3,11 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phase 1 done (2026-11-29): offline tests, marker run, watchdog
-acceptance and a one-shot handoff boot with no masks. The cache input is
-stock again (one-shot disarm). Phase 2 has not started. No further TV
+Status: **Phases 1 and 2 done (2026-11-29). The `dlogutil.service` early
+mask was verified on the TV, including `daemon-reexec`. The cache input is
+stock again (one-shot disarm), so a normal boot installs no early masks.
+`/opt/tv-suite/etc/early-policy` still holds the pilot entry but is used
+only when the cache is armed. Phase 3 has not started. No further TV
 mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
@@ -285,6 +287,53 @@ Use `dlogutil.service` as the pilot. The wrapper creates only
 an empty process start timestamp, and that the process never existed during the
 boot. Check Home, networking, SSH, the suite, option toggles, and
 `daemon-reexec`. A failed or interrupted test must still boot normally.
+
+### Phase 2 result (2026-11-29)
+
+Setup:
+- The policy is `/opt/tv-suite/etc/early-policy` (root, 0600, label
+  `System::Privileged`) containing `mask dlogutil.service`.
+- Before arming, the wrapper's test mode was run as label `_`. It read this
+  file and wrote the mask into a scratch unit directory.
+- The cache was then armed with `xkb-handoff-once.sh` and the TV rebooted
+  (boot ID `689e6711…`).
+
+Evidence: hook `armed`; wrapper `policy masks=1 pid=1` then `handoff`;
+watchdog `real_pid_detected` then `booted`.
+`/run/systemd/system/dlogutil.service -> /dev/null` was created before the
+clock was set (mtime epoch 0) and got label `System::Run`. The cover was gone
+and the cache disarmed itself.
+
+On this firmware `/opt/etc/disable_dlogutil` exists, so the stock unit never
+runs a process either. Its `ConditionPathExists` fails when `dlogutil.timer`
+(`OnBootSec=30sec`) or `dlogutil.path` triggers it.
+
+| Check | Stock boot | Early mask |
+|---|---|---|
+| `LoadState` | `loaded` | `masked` |
+| Start attempted (`ConditionTimestampMonotonic`) | 30.005 s | 0 (never) |
+| `ExecMainStartTimestampMonotonic` | 0 | 0 |
+| `dlogutil.timer` / `dlogutil.path` | `active`, `success` | `inactive (dead)`, `Result=success` |
+
+So the mask prevents even the start attempt. The trigger units go inactive
+rather than failed. Phase 3 should expect that for every masked unit that has
+a `.path` or `.timer`.
+
+The PID-1 inode check cannot tell "never existed" from "condition-skipped"
+for this unit. Units that do run on stock boots will make that check
+meaningful in Phase 3.
+
+Other checks:
+- `systemctl daemon-reexec` exited 0. PID 1 re-exec'd the stock
+  `/usr/lib/systemd/systemd` (same inode, `--system --deserialize 142`), so
+  `/proc/1/exe` no longer points at the `/run` alias. The mask survived.
+- Home (Enlightenment), `eth0` networking (gateway ping), SSH, `tv-blockd`,
+  `tv-patchd` and `tv-authd` were all fine.
+- `tv-blockd status` worked. Re-applying its current config through `set`
+  returned `errors: []` and reconciled with `failed=0`, and the mask was
+  untouched.
+- Flipping an option whose units overlap an early mask is a Phase 3 check:
+  tv-blockd's policy does not include `dlogutil`.
 
 ## Phase 3 — static boot policy
 
