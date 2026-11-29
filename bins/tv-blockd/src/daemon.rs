@@ -27,7 +27,10 @@ const HOSTS_FILE: &str = "/run/tv-suite/hosts";
 /// Names tv-patchd answers itself; it writes this file, and systemd removes it
 /// when tv-patchd stops.
 const HOSTS_REDIRECT: &str = "/run/tv-suite/hosts.redirect";
-const HOSTS_ORIGINAL: &str = "/run/tv-suite/hosts.original";
+/// The TV's own `/etc/hosts`, kept on /opt: after an early-boot bind (Phase 4)
+/// PID 1's `/etc/hosts` is already ours from the first moment, so a copy made
+/// at runtime would capture the blocked file.
+const HOSTS_ORIGINAL: &str = "/opt/tv-suite/var/hosts.original";
 const SOCKET: &str = "/run/tv-suite/blockd.sock";
 const LOG: &str = "/run/tv-suite/blockd.log";
 
@@ -651,6 +654,11 @@ impl Daemon {
                 return;
             }
             let _ = fs::set_permissions(HOSTS_FILE, fs::Permissions::from_mode(0o644));
+            // Without the redirects: tv-patchd is not up yet when this is bound.
+            let early = policy::hosts_file(&original_hosts(), &[], &blocked);
+            if let Err(error) = save_early_hosts(&early) {
+                report.errors.push(format!("write {}: {error}", services::EARLY_HOSTS));
+            }
             self.written_hosts = Some(content);
         }
         if !wanted {
@@ -1716,18 +1724,44 @@ fn read_redirects() -> String {
 }
 
 /// The TV's own `/etc/hosts`, saved before the first mount.
+/// The TV's own hosts entries: PID 1's `/etc/hosts` while it is not ours
+/// (saved, so a firmware change is picked up), else the saved copy.
 fn original_hosts() -> String {
+    let current = fs::read_to_string("/proc/1/root/etc/hosts").unwrap_or_default();
+    if !current.is_empty() && !current.starts_with(HOSTS_MARKER) {
+        if fs::read_to_string(HOSTS_ORIGINAL).ok().as_deref() != Some(current.as_str()) {
+            let _ = fs::write(HOSTS_ORIGINAL, &current);
+        }
+        return current;
+    }
     if let Ok(saved) = fs::read_to_string(HOSTS_ORIGINAL) {
         return saved;
     }
-    let current = fs::read_to_string("/proc/1/root/etc/hosts").unwrap_or_default();
-    let original = if current.is_empty() || current.starts_with(HOSTS_MARKER) {
-        "127.0.0.1 localhost\n::1 localhost\n".to_owned()
-    } else {
-        current
-    };
-    let _ = fs::write(HOSTS_ORIGINAL, &original);
-    original
+    // The /run copy is what builds before Phase 4 kept: an upgrade in the
+    // middle of a boot has only that one.
+    match fs::read_to_string("/run/tv-suite/hosts.original") {
+        Ok(saved) => {
+            let _ = fs::write(HOSTS_ORIGINAL, &saved);
+            saved
+        }
+        Err(_) => "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
+    }
+}
+
+/// Persists the generated hosts file for the next boot's early bind:
+/// replaced atomically and fsynced, since `tv-early-init` copies it before
+/// anything can repair it.
+fn save_early_hosts(content: &str) -> io::Result<()> {
+    let temporary = format!("{}.tmp", services::EARLY_HOSTS);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(temporary, services::EARLY_HOSTS)
 }
 
 /// Bind-mount `/run/tv-suite/hosts` over `/etc/hosts` in PID 1's mount

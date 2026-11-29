@@ -92,6 +92,9 @@ grep -q 'real pid=1' "$out/real-ran"
 grep -q 'argv=/usr/lib/systemd/systemd --system --deserialize 7' "$out/real-ran"
 grep -q armed "$out/early-hook.log"
 grep -q 'policy masks=1' "$out/early-init.log"
+grep -q 'hosts mounted' "$out/early-init.log"
+grep -qx '0.0.0.0 early.example' "$out/etc-hosts-early"   # PID 1 sees the early hosts
+grep -qx '0.0.0.0 late.example' "$out/etc-hosts-late"     # in-place rewrite followed
 test "$(cat "$out/mask")" = /dev/null
 test -e "$out/handoff-marker"
 ! grep -q ' /usr/lib/systemd/systemd ' "$out/mounts"    # cover detached

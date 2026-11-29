@@ -129,9 +129,14 @@ pub const SERVICES: &[Services] = &[
 /// is read only when the XKB hook is armed.
 pub const EARLY_POLICY: &str = "/opt/tv-suite/etc/early-policy";
 
+/// The last hosts file tv-blockd generated, kept for the next boot. With
+/// `hosts` in the policy, `tv-early-init` copies it to tv-blockd's live
+/// `/run/tv-suite/hosts` and binds that over `/etc/hosts` (Phase 4).
+pub const EARLY_HOSTS: &str = "/opt/tv-suite/var/hosts-early";
+
 /// The early-boot policy for `config`: a runtime mask for every unit of every
-/// service option that is on. Masks only, the same units tv-blockd masks at
-/// runtime. Brakes need no early form: each one gates a unit that is already
+/// service option that is on (the same units tv-blockd masks at runtime), and
+/// `hosts` while host blocking is on ([`EARLY_HOSTS`]). Brakes need no early form: each one gates a unit that is already
 /// in the same option's list (`/tmp/eltlaunch.cond` and
 /// `emergency-log-transmitter.service`). /tmp is a tmpfs that systemd mounts
 /// later, so a file written there before systemd would be hidden anyway.
@@ -143,6 +148,9 @@ pub fn early_policy(config: &Config) -> String {
             policy.push_str(unit);
             policy.push('\n');
         }
+    }
+    if config.hosts {
+        policy.push_str("hosts\n");
     }
     policy
 }
@@ -176,6 +184,7 @@ mod tests {
         for services in SERVICES {
             assert!(matches!(services.key, "otn_lock" | "telemetry" | "airplay" | "multiview_preload"));
         }
+        config.hosts = false;
         config.otn_lock = true;
         config.telemetry = false;
         config.airplay = false;
@@ -187,6 +196,10 @@ mod tests {
             .collect();
         assert_eq!(masked, crate::update::UNITS);
         assert!(policy.lines().all(|line| line.starts_with('#') || line.starts_with("mask ")));
+        assert!(!policy.contains("hosts"));
+        config.hosts = true;
+        assert!(early_policy(&config).ends_with("\nhosts\n"));
+        config.hosts = false;
 
         config.otn_lock = false;
         assert_eq!(early_policy(&config).lines().filter(|l| l.starts_with("mask ")).count(), 0);

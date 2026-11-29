@@ -6,6 +6,7 @@
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::Write;
+use std::io::Read;
 use std::os::raw::{c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,16 @@ pub const EVIDENCE: &str = "/opt/tv-suite/var/early-init.log";
 pub const HANDOFF_MARKER: &str = "/run/tv-suite/early-handoff";
 pub const BOOT_MARKER: &str = "/run/at-hub-boot.log";
 pub const WATCHDOG_STARTED: &str = "/run/tv-suite/early-watchdog";
+/// tv-blockd's last generated hosts file, persisted for the next boot.
+pub const HOSTS_SOURCE: &str = "/opt/tv-suite/var/hosts-early";
+/// tv-blockd's live hosts file. The wrapper creates it, so tv-blockd's
+/// in-place rewrites reach the early bind mount through the same inode.
+pub const HOSTS_FILE: &str = "/run/tv-suite/hosts";
+pub const HOSTS_TARGET: &str = "/etc/hosts";
+/// tv-blockd's first line (`tv_blockd::policy::HOSTS_MARKER`).
+pub const HOSTS_MARKER: &str = "# managed by tv-blockd\n";
+/// tv-blockd caps the file at 200 000 hosts (two lines each).
+const MAX_HOSTS_BYTES: u64 = 32 << 20;
 
 extern "C" {
     fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
@@ -27,6 +38,13 @@ extern "C" {
 #[cfg(target_os = "linux")]
 extern "C" {
     fn umount2(target: *const c_char, flags: c_int) -> c_int;
+    fn mount(
+        source: *const c_char,
+        target: *const c_char,
+        fstype: *const c_char,
+        flags: std::os::raw::c_ulong,
+        data: *const c_char,
+    ) -> c_int;
     fn reboot(command: c_int) -> c_int;
     fn sync();
 }
@@ -34,14 +52,19 @@ extern "C" {
 #[cfg(target_os = "linux")]
 const MNT_DETACH: c_int = 2;
 #[cfg(target_os = "linux")]
+const MS_BIND: std::os::raw::c_ulong = 4096;
+#[cfg(target_os = "linux")]
 const RB_AUTOBOOT: c_int = 0x01234567;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     pub masks: Vec<String>,
+    /// Bind tv-blockd's persisted hosts file over `/etc/hosts`.
+    pub hosts: bool,
 }
 
-/// Parse the deliberately tiny policy language: `mask <unit>` and comments.
+/// Parse the deliberately tiny policy language: `mask <unit>`, `hosts` and
+/// comments.
 /// Every line is validated before any filesystem change is attempted.
 pub fn parse_policy(input: &str) -> Result<Policy, String> {
     let mut policy = Policy::default();
@@ -57,6 +80,7 @@ pub fn parse_policy(input: &str) -> Result<Policy, String> {
                     policy.masks.push(unit.to_owned());
                 }
             }
+            (Some("hosts"), None, None) => policy.hosts = true,
             _ => return Err(format!("invalid policy line {}: {line}", index + 1)),
         }
     }
@@ -126,6 +150,9 @@ pub struct HandoffConfig {
     pub unit_dir: PathBuf,
     pub evidence: PathBuf,
     pub handoff_marker: PathBuf,
+    pub hosts_source: PathBuf,
+    pub hosts_file: PathBuf,
+    pub hosts_target: PathBuf,
     /// Original argv, forwarded to real init. `daemon-reexec` passes
     /// `--deserialize <fd>` and must not lose it if the cover is still present.
     pub argv: Vec<OsString>,
@@ -140,6 +167,9 @@ impl Default for HandoffConfig {
             unit_dir: UNIT_DIR.into(),
             evidence: EVIDENCE.into(),
             handoff_marker: HANDOFF_MARKER.into(),
+            hosts_source: HOSTS_SOURCE.into(),
+            hosts_file: HOSTS_FILE.into(),
+            hosts_target: HOSTS_TARGET.into(),
             argv: vec![SYSTEMD_COVER.into()],
         }
     }
@@ -160,7 +190,18 @@ pub fn handoff(config: &HandoffConfig) -> ! {
                     policy.masks.len(),
                     std::process::id()
                 ),
-            )
+            )?;
+            // After the masks, and independent of them: a hosts failure only
+            // means the late reconciler mounts it, as before.
+            if policy.hosts {
+                let outcome = match apply_hosts(config) {
+                    Ok(true) => "hosts mounted".to_owned(),
+                    Ok(false) => "hosts already".to_owned(),
+                    Err(error) => format!("hosts_error {error}"),
+                };
+                let _ = append_evidence(&config.evidence, &outcome);
+            }
+            Ok(())
         });
     if let Err(error) = result {
         let _ = append_evidence(&config.evidence, &format!("policy_error {error}"));
@@ -178,6 +219,71 @@ pub fn handoff(config: &HandoffConfig) -> ! {
     write_marker(&config.handoff_marker);
     let _ = append_evidence(&config.evidence, "handoff");
     exec_or_reboot(config, detached)
+}
+
+/// Validate tv-blockd's persisted hosts file and copy it to the live path.
+/// Nothing is written unless the source is a marked, bounded regular file.
+pub fn stage_hosts(source: &Path, file: &Path) -> Result<(), String> {
+    let metadata = fs::metadata(source).map_err(|error| format!("{}: {error}", source.display()))?;
+    if !metadata.is_file() || metadata.len() > MAX_HOSTS_BYTES {
+        return Err(format!("{}: not a bounded regular file", source.display()));
+    }
+    let mut content = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(source)
+        .and_then(|file| file.take(MAX_HOSTS_BYTES).read_to_end(&mut content))
+        .map_err(|error| format!("read {}: {error}", source.display()))?;
+    if !content.starts_with(HOSTS_MARKER.as_bytes()) {
+        return Err(format!("{}: no tv-blockd marker", source.display()));
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(file)
+        .map_err(|error| format!("open {}: {error}", file.display()))?;
+    out.write_all(&content)
+        .map_err(|error| format!("write {}: {error}", file.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644)).map_err(|error| error.to_string())
+}
+
+/// Stage the hosts file and bind it over `/etc/hosts`, unless a marked file
+/// is already there (a wrapper run again by `daemon-reexec` must not stack).
+fn apply_hosts(config: &HandoffConfig) -> Result<bool, String> {
+    let mut head = [0u8; HOSTS_MARKER.len()];
+    if fs::File::open(&config.hosts_target)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok()
+        && head == *HOSTS_MARKER.as_bytes()
+    {
+        return Ok(false);
+    }
+    stage_hosts(&config.hosts_source, &config.hosts_file)?;
+    bind(&config.hosts_file, &config.hosts_target)?;
+    Ok(true)
+}
+
+fn bind(source: &Path, target: &Path) -> Result<(), String> {
+    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
+    let target = CString::new(target.as_os_str().as_bytes()).map_err(|_| "NUL in path".to_owned())?;
+    #[cfg(target_os = "linux")]
+    {
+        let result = unsafe {
+            mount(source.as_ptr(), target.as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null())
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        return Err(format!("bind: {}", std::io::Error::last_os_error()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source, target);
+        Err("bind mounts are Linux-only".to_owned())
+    }
 }
 
 fn exec_or_reboot(config: &HandoffConfig, detached: bool) -> ! {
@@ -419,7 +525,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(policy.masks, ["dlogutil.service", "swu-auto-upgrade.timer"]);
+        assert!(!policy.hosts);
+        assert!(parse_policy("mask a.service\nhosts\n").unwrap().hosts);
         for invalid in [
+            "hosts /etc/hosts",
             "start x.service",
             "mask ../x.service",
             "mask x.service extra",
@@ -448,6 +557,24 @@ mod tests {
             fs::read_to_string(dir.join("other.service")).unwrap(),
             "stock"
         );
+    }
+
+    #[test]
+    fn hosts_are_staged_only_from_a_marked_file() {
+        let dir = temp_dir("hosts");
+        let source = dir.join("hosts-early");
+        let file = dir.join("run/hosts");
+        assert!(stage_hosts(&source, &file).is_err(), "missing source");
+        fs::write(&source, "127.0.0.1 localhost\n").unwrap();
+        assert!(stage_hosts(&source, &file).is_err(), "unmarked source");
+        assert!(!file.exists());
+        let content = format!("{HOSTS_MARKER}127.0.0.1 localhost\n0.0.0.0 ads.example\n");
+        fs::write(&source, &content).unwrap();
+        stage_hosts(&source, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        fs::write(&source, format!("{HOSTS_MARKER}short\n")).unwrap();
+        stage_hosts(&source, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{HOSTS_MARKER}short\n"));
     }
 
     #[test]
