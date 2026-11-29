@@ -1603,6 +1603,15 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             ),
             config["app_preload"] == true,
         ),
+        switch(
+            "home_preload",
+            "Don't preload Samsung Home",
+            &format!(
+                "Frees memory; Samsung Home opens a little slower. Best with Custom Home on{}",
+                usage("home_preload")
+            ),
+            config["home_preload"] == true,
+        ),
     ]));
     blocks.push(Block::Section("Permanent changes".into()));
     blocks.push(Block::Paragraph {

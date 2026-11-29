@@ -363,6 +363,7 @@ fn tweak(key: &str) -> &'static str {
         "airplay" => "Turn off the AirPlay receiver",
         "multiview_preload" => "Don't preload Multi View",
         "app_preload" => "Don't preload streaming apps",
+        "home_preload" => "Don't preload Samsung Home",
         "disable_hbbtv" => "Disable HbbTV",
         "disable_acr" => "Disable ACR",
         "disable_ads" => "Disable targeted ads",
@@ -644,6 +645,10 @@ fn tweak_switch(key: &str) -> (&'static str, &'static str) {
         "app_preload" => (
             "Don't preload streaming apps",
             "Frees memory; YouTube, Netflix, Prime Video and Apple TV start a little slower",
+        ),
+        "home_preload" => (
+            "Don't preload Samsung Home",
+            "Frees memory; Samsung Home opens a little slower. Best with Custom Home on",
         ),
         "multiview_preload" => (
             "Don't preload Multi View",

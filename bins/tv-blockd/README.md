@@ -58,6 +58,31 @@ Every 60 s, and right after each configuration change, it reconciles:
   privilege and the value tv-blockd found. The AirPlay app has its own
   preload (the `airplay` option); the browser's boot preload is not
   covered.
+- **home preload** (`home_preload`, off): keeps Samsung Home from starting
+  at boot. `/usr/bin/launch_root_app.sh` launches `get_root_app`'s answer in
+  the background at every boot (`app_launcher -f ... entry_point
+  cold_booting __K_BG_LAUNCH enable`); `get_root_app` prints
+  `db/appfw/home_appid` (`com.samsung.tv.csfs`) unless
+  `db/appfw/is_root_cold_boot` is 0, when it prints `NULL` and the script
+  exits. tv-blockd keeps that key at 0 (buxton keeps it on disk, so it holds
+  from the start of the next boot). Home's pages still start at boot without
+  it: the Media page (`com.samsung.tv.home.media`; Home starts it too), the
+  Art page (`com.samsung.tv.home.art`, started by art-app) and the sidebar
+  (`com.samsung.tv.home.sidebar`, started by a root helper). Every 2 s
+  tv-blockd closes Home and those three (`app_launcher -t`) once none of
+  them has been on screen (amd focus or visible) or started for 60 s (Home
+  is not on screen yet while it launches). Nothing starts them again
+  (tested: Home stayed closed for 25 min; `app_launcher -S` keeps listing a
+  closed Home). Home still opens from the Home key (when Custom Home is off)
+  and the dock, and starts its pages again; each open is then a cold start
+  of a few seconds. Settings opens without Home. Home's small helper service
+  apps (preview-updater, content-tiles-provider, waapp-contents-provider,
+  ContentServiceManager) are restarted by amd and left alone. On tv-living
+  (2026-11-29) the pages used 205 MB + 15 MB swap when closed after boot,
+  and Home itself about 110 MB. Off puts back the value tv-blockd found.
+  Best with tv-patchd's Custom Home on: the Home key then opens the dock,
+  and Samsung Home only starts when asked for; the dock's copies of Home's
+  row and source caches are then refreshed only while Home runs.
 - **permanent options** (`DISABLES` in `src/daemon.rs`, all off): service
   apps that amd restarts, disabled in pkgmgr's database with
   `pkgcmd -D -t app -n <app> --global` (run with a 20 s limit). This outlives
@@ -134,6 +159,7 @@ on 2026-11-11).
 | `airplay` | `false` | turn off the AirPlay receiver |
 | `multiview_preload` | `false` | don't preload Multi View |
 | `app_preload` | `false` | don't preload streaming apps |
+| `home_preload` | `false` | don't preload Samsung Home |
 | `disable_hbbtv`, `disable_acr`, `disable_ads`, `disable_voice` | `false` | permanent app disables |
 
 ## Control

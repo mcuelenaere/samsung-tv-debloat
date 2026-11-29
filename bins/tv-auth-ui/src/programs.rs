@@ -89,6 +89,7 @@ impl Group {
     /// The tv-blockd options that switch off something in this group.
     pub fn tweaks(self) -> &'static [&'static str] {
         match self {
+            Group::Home => &["home_preload"],
             Group::Apps => &["app_preload"],
             Group::Tv => &["multiview_preload", "disable_hbbtv"],
             Group::Phones => &["airplay"],
@@ -417,6 +418,7 @@ mod tests {
                 assert!(
                     [
                         "app_preload",
+                        "home_preload",
                         "multiview_preload",
                         "disable_hbbtv",
                         "airplay",

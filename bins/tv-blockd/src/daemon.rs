@@ -56,6 +56,23 @@ const PRELOADED: &[(&str, &str)] = &[
 /// The argv entry of an app launched with `launch_mode=backgroundAtStartup`
 /// (an encoded bundle entry, identical for every app).
 const BACKGROUND_AT_STARTUP: &[u8] = b"UwAAAAEEAAAvAAAAaHR0cDovL3NhbXN1bmcuY29tL2FwcGNvbnRyb2wvZGF0YS9sYXVuY2hfbW9kZQAUAAAAYmFja2dyb3VuZEF0U3RhcnR1cAA=";
+/// `/usr/bin/launch_root_app.sh` starts `get_root_app`'s answer in the
+/// background at every boot: `db/appfw/home_appid` (Samsung Home), or
+/// nothing ("NULL") while this is 0. Root writes it; nothing on the TV
+/// wrote it back over a reboot (tested 2026-11-29). `home_preload` keeps it at 0.
+const ROOT_COLD_BOOT_KEY: &str = "db/appfw/is_root_cold_boot";
+/// Samsung Home and its pages (package = app id). The pages start at boot
+/// even without Home (art-app starts the Art page, a root helper the
+/// sidebar; Home also starts the Media page). `home_preload`
+/// closes them once none has been on screen for `HOME_GRACE`; nothing
+/// starts them again until Home is opened, which starts its pages too.
+const HOME_APPS: &[&str] = &[
+    "com.samsung.tv.csfs",
+    "com.samsung.tv.home.sidebar",
+    "com.samsung.tv.home.media",
+    "com.samsung.tv.home.art",
+];
+const HOME_GRACE: Duration = Duration::from_secs(60);
 /// Samsung services an option stops, for as long as it is on: their units
 /// are runtime-masked (gone at the next boot) and stopped, their processes
 /// killed and their apps closed. Switching the option off unmasks the units
@@ -308,6 +325,9 @@ struct Changes {
     /// value, the lock outlives a reboot.
     #[serde(default)]
     preload_write_privilege: Option<String>,
+    /// `db/appfw/is_root_cold_boot` before tv-blockd first set it to 0.
+    #[serde(default)]
+    root_cold_boot: Option<i32>,
     /// Brake files (and directories made for them), in creation order.
     #[serde(default)]
     created: Vec<String>,
@@ -374,6 +394,10 @@ struct Daemon {
     /// watch began): never closed.
     shown: std::collections::BTreeSet<i32>,
     watching: bool,
+    /// When Samsung Home (or a page) was last on screen, started or closed.
+    home_seen: Option<Instant>,
+    /// Home's processes at the last look, to notice new ones.
+    home_pids: std::collections::BTreeSet<i32>,
 }
 
 pub fn main() {
@@ -451,6 +475,8 @@ fn run() -> io::Result<()> {
         sampled: None,
         shown: Default::default(),
         watching: false,
+        home_seen: None,
+        home_pids: Default::default(),
     };
 
     let _ = fs::remove_file(SOCKET);
@@ -473,6 +499,9 @@ fn run() -> io::Result<()> {
             daemon.close_preloads();
         } else {
             daemon.watching = false;
+        }
+        if daemon.config.home_preload {
+            daemon.close_home();
         }
         if wait_readable(&listener, timeout) {
             if let Ok((stream, _)) = listener.accept() {
@@ -560,6 +589,7 @@ impl Daemon {
                     airplay: false,
                     multiview_preload: false,
                     app_preload: false,
+                    home_preload: false,
                     disable_hbbtv: false,
                     disable_acr: false,
                     disable_ads: false,
@@ -615,6 +645,7 @@ impl Daemon {
         self.reconcile_otn(&mut report);
         self.reconcile_preload(&mut report);
         self.lock_preload(&mut report);
+        self.reconcile_root_boot(&mut report);
         self.reconcile_services(&mut report);
         self.reconcile_disables(&mut report);
         for error in &report.errors {
@@ -869,6 +900,82 @@ impl Daemon {
         }
         self.shown.retain(|pid| live.contains(pid));
         self.watching = true;
+    }
+
+    /// Keeps `db/appfw/is_root_cold_boot` at 0 while `home_preload` is on;
+    /// otherwise puts back the value tv-blockd found.
+    fn reconcile_root_boot(&mut self, report: &mut Report) {
+        if !self.config.home_preload {
+            let Some(original) = self.changes.root_cold_boot.take() else {
+                return;
+            };
+            match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, original) {
+                Ok(()) => {
+                    self.changes.save();
+                    log(&format!(
+                        "home preload: {ROOT_COLD_BOOT_KEY} restored to {original}"
+                    ));
+                }
+                Err(error) => {
+                    self.changes.root_cold_boot = Some(original);
+                    report.errors.push(error);
+                }
+            }
+            return;
+        }
+        match tv_tizen::vconf::get_int(ROOT_COLD_BOOT_KEY) {
+            Ok(0) => {}
+            Ok(value) => {
+                if self.changes.root_cold_boot.is_none() {
+                    self.changes.root_cold_boot = Some(value);
+                    self.changes.save();
+                }
+                match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, 0) {
+                    Ok(()) => log(&format!(
+                        "home preload: {ROOT_COLD_BOOT_KEY} was {value}, set to 0"
+                    )),
+                    Err(error) => report.errors.push(error),
+                }
+            }
+            Err(error) => report.errors.push(error),
+        }
+    }
+
+    /// Closes Home and its pages once none has been on screen or started
+    /// for `HOME_GRACE`. A launch counts as use: Home is not on screen yet
+    /// while it starts.
+    fn close_home(&mut self) {
+        let running = package_processes(|package| HOME_APPS.contains(&package));
+        let pids: std::collections::BTreeSet<i32> = running.iter().map(|(pid, _)| *pid).collect();
+        let started = !pids.is_subset(&self.home_pids);
+        self.home_pids = pids;
+        let on_screen = running.iter().any(|(pid, _)| {
+            matches!(
+                tv_tizen::app::status(*pid),
+                tv_tizen::app::STATUS_FOCUS | tv_tizen::app::STATUS_VISIBLE
+            )
+        });
+        if started || on_screen {
+            self.home_seen = Some(Instant::now());
+            return;
+        }
+        if self.home_seen.is_some_and(|at| at.elapsed() < HOME_GRACE) {
+            return;
+        }
+        let apps: std::collections::BTreeSet<&str> = running
+            .iter()
+            .map(|(_, package)| package.as_str())
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        self.measure("home_preload");
+        for app in apps {
+            close_app(app);
+            log(&format!("home_preload: closed {app}"));
+        }
+        // They take a moment to exit: don't close (and measure) them twice.
+        self.home_seen = Some(Instant::now());
     }
 
     /// Removes the brake files tv-blockd made under `prefix`, newest first;
@@ -1168,10 +1275,13 @@ fn option_parts() -> Vec<Parts> {
         apps: PRELOADED.iter().map(|(_, app)| *app).collect(),
         names: &[],
     };
-    services
-        .chain(disables)
-        .chain(std::iter::once(preload))
-        .collect()
+    let home = Parts {
+        key: "home_preload",
+        units: &[],
+        apps: HOME_APPS.to_vec(),
+        names: &[],
+    };
+    services.chain(disables).chain([preload, home]).collect()
 }
 
 /// The pids of an option: its units' cgroups, its apps, its process names.
@@ -1853,9 +1963,9 @@ fn close_app(app: &str) {
         .output();
 }
 
-/// (pid, app) of each `PRELOADED` app process launched in the background
-/// at startup, found by its package's SMACK label and its argv.
-fn preloaded_processes() -> Vec<(i32, &'static str)> {
+/// (pid, package) of each app process whose package (from its SMACK label)
+/// `wanted` accepts.
+fn package_processes(wanted: impl Fn(&str) -> bool) -> Vec<(i32, String)> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -1865,8 +1975,19 @@ fn preloaded_processes() -> Vec<(i32, &'static str)> {
             let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
             let label = fs::read_to_string(entry.path().join("attr/current")).ok()?;
             let package = label.trim_end_matches('\0').strip_prefix("User::Pkg::")?;
+            wanted(package).then(|| (pid, package.to_owned()))
+        })
+        .collect()
+}
+
+/// (pid, app) of each `PRELOADED` app process launched in the background
+/// at startup, found by its package's SMACK label and its argv.
+fn preloaded_processes() -> Vec<(i32, &'static str)> {
+    package_processes(|package| PRELOADED.iter().any(|(known, _)| *known == package))
+        .into_iter()
+        .filter_map(|(pid, package)| {
             let (_, app) = PRELOADED.iter().find(|(known, _)| *known == package)?;
-            let argv = fs::read(entry.path().join("cmdline")).ok()?;
+            let argv = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
             argv.split(|byte| *byte == 0)
                 .any(|arg| arg == BACKGROUND_AT_STARTUP)
                 .then_some((pid, *app))

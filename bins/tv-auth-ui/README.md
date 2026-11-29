@@ -134,7 +134,8 @@ running, what the Home key opens), any daemon error, then sections:
 - **Blocking**: `tv-blockd`'s host blocking switch, with each built-in host
   group as a chip under it (dimmed while blocking is off);
 - **Updates and telemetry**: the auto-update lock and telemetry;
-- **Background services**: AirPlay and the Multi View preload;
+- **Background services**: AirPlay, the Multi View, streaming app and
+  Samsung Home preloads;
 - **Permanent changes**: **Disable HbbTV**, **Disable ACR**, **Disable
   targeted ads**, **Turn off voice and Bixby**, under a warning that they outlive a reboot and TV suite;
   each subtitle starts with "Permanent" and says whether the app is
@@ -171,7 +172,8 @@ refreshed every 3 s from tv-blockd's `system` request while the tab is open:
   naming it; failed ones with why in words).
 
 A purpose's page has the tweaks that switch parts of it off (AirPlay, the
-preloads, HbbTV, telemetry, ACR, ads, voice, auto-update; the same settings as the
+preloads (Samsung Home's under Home screen & menus), HbbTV, telemetry, ACR,
+ads, voice, auto-update; the same settings as the
 Tweaks tab), then each running program with one sentence on what it does
 and what it uses, then what TV suite keeps stopped there. A program's page
 says what it does, what it uses and whether it runs, then its details: the
