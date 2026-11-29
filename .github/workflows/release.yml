@@ -71,7 +71,7 @@ jobs:
       - name: Assemble setup bundle
         env:
           TARGET_BUILD: ${{ inputs.target_build }}
-        run: rooting/build-suite-bundle.sh --output "$RUNNER_TEMP/setup-bundle"
+        run: rooting/build-suite-bundle.sh --output "$RUNNER_TEMP/tv-setup-bundle"
 
       # Linux x86_64 host CLIs.
       - name: Build host CLIs (linux-x86_64)
@@ -79,18 +79,19 @@ jobs:
           cargo build --locked --release -p tv
           cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
 
+      # Named `tv-setup-bundle`: tv-setup's default --bundle, so `tv setup <tv>`
+      # works from the extracted release folder without flags.
       - name: Stage release files
         run: |
-          mkdir artifacts
-          tar -C "$RUNNER_TEMP" -czf "artifacts/tv-suite-${{ inputs.version }}-setup-bundle.tar.gz" setup-bundle
-          install -m0755 target/release/tv artifacts/tv-linux-x86_64
-          install -m0755 rooting/target/release/tv-root artifacts/tv-root-linux-x86_64
-          install -m0755 rooting/target/release/tv-setup artifacts/tv-setup-linux-x86_64
+          mkdir -p artifacts/linux-x86_64
+          tar -C "$RUNNER_TEMP" -cf artifacts/tv-setup-bundle.tar tv-setup-bundle
+          install -m0755 target/release/tv rooting/target/release/tv-root \
+            rooting/target/release/tv-setup artifacts/linux-x86_64/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle
-          path: artifacts/*
+          path: artifacts/
           if-no-files-found: error
 
   host-macos:
@@ -107,14 +108,13 @@ jobs:
         run: |
           cargo build --locked --release -p tv
           cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
-          mkdir artifacts
-          install -m0755 target/release/tv artifacts/tv-macos-arm64
-          install -m0755 rooting/target/release/tv-root artifacts/tv-root-macos-arm64
-          install -m0755 rooting/target/release/tv-setup artifacts/tv-setup-macos-arm64
+          mkdir -p artifacts/macos-arm64
+          install -m0755 target/release/tv rooting/target/release/tv-root \
+            rooting/target/release/tv-setup artifacts/macos-arm64/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-macos
-          path: artifacts/*
+          path: artifacts/
           if-no-files-found: error
 
   host-windows:
@@ -132,14 +132,13 @@ jobs:
         run: |
           cargo build --locked --release -p tv
           cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
-          mkdir artifacts
-          install -m0755 target/release/tv.exe artifacts/tv-windows-x86_64.exe
-          install -m0755 rooting/target/release/tv-root.exe artifacts/tv-root-windows-x86_64.exe
-          install -m0755 rooting/target/release/tv-setup.exe artifacts/tv-setup-windows-x86_64.exe
+          mkdir -p artifacts/windows-x86_64
+          install -m0755 target/release/tv.exe rooting/target/release/tv-root.exe \
+            rooting/target/release/tv-setup.exe artifacts/windows-x86_64/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: host-windows
-          path: artifacts/*
+          path: artifacts/
           if-no-files-found: error
 
   release:
@@ -153,18 +152,52 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Checksums
+      # One archive per platform: the three CLIs side by side (so `tv` finds
+      # `tv-root`/`tv-setup`) plus the setup bundle. Artifacts drop the exec
+      # bit, so `install -m0755` restores it.
+      - name: Package archives
         working-directory: dist
-        run: sha256sum ./* | sort -k2 > SHA256SUMS
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir ../release
+          for platform in linux-x86_64 macos-arm64 windows-x86_64; do
+            name="tv-suite-$VERSION-$platform"
+            mkdir "$name"
+            install -m0755 "$platform"/* "$name/"
+            tar -C "$name" -xf tv-setup-bundle.tar
+            if [ "$platform" = windows-x86_64 ]; then
+              zip -qr "../release/$name.zip" "$name"
+            else
+              tar -czf "../release/$name.tar.gz" "$name"
+            fi
+          done
+          cd ../release && sha256sum ./* | sort -k2 > SHA256SUMS
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TARGET_BUILD: ${{ inputs.target_build }}
         run: |
-          tag="v${{ inputs.version }}"
+          tag="v$VERSION"
+          cat > notes.md <<EOF
+          The setup bundle in this release only installs on TV firmware
+          **\`$TARGET_BUILD\`**. \`tv setup\` checks this and refuses any other build.
+
+          Download the archive for your computer, extract it, then from inside the folder:
+
+          \`\`\`sh
+          ./tv root <tv-ip> --check                         # compatibility check, changes nothing
+          ./tv setup <tv-ip> --key ~/.ssh/id_ed25519.pub    # install the suite
+          \`\`\`
+
+          Read the [Quick start](https://github.com/${{ github.repository }}/blob/$tag/README.md#quick-start)
+          before running anything: the TV must be in Developer Mode with this computer's IP as host.
+          EOF
           git tag "$tag"
           git push origin "$tag"
           gh release create "$tag" \
             ${{ inputs.draft && '--draft' || '' }} \
             --title "$tag" \
-            --notes "Setup bundle built for firmware \`${{ inputs.target_build }}\`. Install with \`tv setup\`; see README." \
-            dist/*
+            --notes-file notes.md \
+            release/*
