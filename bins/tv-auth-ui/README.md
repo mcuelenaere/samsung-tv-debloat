@@ -293,7 +293,7 @@ See `docs/tv-launcher-plan.md`.
 | `../../crates/tv-proto` | broker client (`client`), markup (`markup`), message types (`ui`) |
 | `../../crates/tv-efl` | EFL FFI, widgets, bounded `/tmp/tvauth-ui.log` writer (`log`) |
 | `tizen-manifest.xml` | `org.tvauth.ui`, `exec="tv-auth-ui"`, `type="capp"` |
-| `icon.png` | package icon |
+| `icon.png` | package icon, rendered from `icon.svg` (headless Chrome, 256×256, RGB) |
 | `build-ui.sh` | ARMv7 soft-float cross-build and unsigned TPK assembly |
 
 ## Build
