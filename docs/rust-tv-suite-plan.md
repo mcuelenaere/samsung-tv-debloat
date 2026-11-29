@@ -456,8 +456,12 @@ actual TizenTube update (1.15.2 is the latest), and long playback.
 
 - **Boot before Samsung's services.** The AT-HUB hook starts our units late in
   boot, so telemetry runs and `/etc/hosts` is unblocked for about a minute
-  after every boot, until tv-blockd's first pass. Find an earlier hook, or a
-  way to order our units before Samsung's.
+  after every boot, until tv-blockd's first pass. The full-rootfs audit in
+  [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md)
+  found a pre-systemd writable-value-to-`eval` path through XKB cache setup and
+  validated an exec-handoff mechanism on a host. A coordinated cold boot is
+  still needed before replacing AT-HUB with it; the standalone update boot is
+  a separate gap.
 - **Telemetry unit list.** Of the nine units `tv-blockd` masks (Vetro's
   names), only `pisa-service` exists on T-PTMDEUC-1720.7; `canalysis`,
   `dlog_logger`, `ep-agent`, `faultmgr`, `smart_deadlock`, `trace_manager`,
