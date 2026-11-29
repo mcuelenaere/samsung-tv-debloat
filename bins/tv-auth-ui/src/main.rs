@@ -234,6 +234,10 @@ struct Ui {
     app_control_count: u32,
     /// The text field edits the SDB host, not the store search.
     editing_host: bool,
+    /// In the background: no System polling, and renders wait for resume.
+    paused: bool,
+    /// A render held back while paused.
+    dirty: bool,
 }
 
 impl Ui {
@@ -262,6 +266,8 @@ impl Ui {
             connected: false,
             app_control_count: 0,
             editing_host: false,
+            paused: false,
+            dirty: false,
         }
     }
 
@@ -346,7 +352,8 @@ impl Ui {
         while let Ok(job) = self.jobs_rx.try_recv() {
             dirty |= self.on_job(job);
         }
-        if matches!(self.tab, Tab::System | Tab::Permissions)
+        if !self.paused
+            && matches!(self.tab, Tab::System | Tab::Permissions)
             && self
                 .system_asked
                 .is_none_or(|asked| asked.elapsed().as_secs_f64() >= SYSTEM_REFRESH)
@@ -371,7 +378,11 @@ impl Ui {
                 let _ = jobs.send(Job::System(result));
             });
         }
-        if dirty {
+        // Events are still drained while paused: a finished install shows
+        // the window again (`Job::Finished`).
+        self.dirty |= dirty;
+        if self.dirty && !self.paused {
+            self.dirty = false;
             self.render();
         }
         1
@@ -2054,8 +2065,12 @@ unsafe extern "C" fn app_terminate(_user_data: *mut c_void) {
     ui().terminate();
 }
 
-unsafe extern "C" fn app_pause(_user_data: *mut c_void) {}
-unsafe extern "C" fn app_resume(_user_data: *mut c_void) {}
+unsafe extern "C" fn app_pause(_user_data: *mut c_void) {
+    ui().paused = true;
+}
+unsafe extern "C" fn app_resume(_user_data: *mut c_void) {
+    ui().paused = false;
+}
 
 unsafe extern "C" fn app_control(_app_control: *mut c_void, _user_data: *mut c_void) {
     let state = ui();
