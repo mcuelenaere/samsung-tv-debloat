@@ -1451,6 +1451,12 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
             ),
             config["multiview_preload"] == true,
         ),
+        switch(
+            "app_preload",
+            "Don't preload streaming apps",
+            "Frees memory; YouTube, Netflix, Prime Video and Apple TV start a little slower",
+            config["app_preload"] == true,
+        ),
     ]));
     blocks.push(Block::Section("Permanent changes".into()));
     blocks.push(Block::Paragraph {
@@ -1666,6 +1672,7 @@ fn system_page(status: &Value, system: Option<&Value>) -> Vec<Block<Action>> {
         switch("telemetry", "Stop telemetry services"),
         switch("airplay", "Turn off the AirPlay receiver"),
         switch("multiview_preload", "Don't preload Multi View"),
+        switch("app_preload", "Don't preload streaming apps"),
         switch("disable_hbbtv", "Disable HbbTV (permanent)"),
         switch("disable_acr", "Disable ACR (permanent)"),
         switch("disable_ads", "Disable targeted ads (permanent)"),
