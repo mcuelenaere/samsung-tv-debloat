@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#0f766e"/></linearGradient>
+    <radialGradient id="shine" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#fff" stop-opacity="0.25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <filter id="sh" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#022c22" flood-opacity="0.45"/></filter>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/><rect width="256" height="256" fill="url(#shine)"/>
+  <rect x="36" y="56" width="184" height="124" rx="22" fill="#052e2b" fill-opacity="0.35" stroke="#fff" stroke-width="10"/>
+  <path d="M96 206h64" stroke="#fff" stroke-width="10" stroke-linecap="round"/>
+  <path d="M128.0 88.0 L135.8 78.8 L143.3 81.0 L144.7 93.1 L149.2 96.8 L161.3 95.8 L165.0 102.7 L157.4 112.1 L158.0 118.0 L167.2 125.8 L165.0 133.3 L152.9 134.7 L149.2 139.2 L150.2 151.3 L143.3 155.0 L133.9 147.4 L128.0 148.0 L120.2 157.2 L112.7 155.0 L111.3 142.9 L106.8 139.2 L94.7 140.2 L91.0 133.3 L98.6 123.9 L98.0 118.0 L88.8 110.2 L91.0 102.7 L103.1 101.3 L106.8 96.8 L105.8 84.7 L112.7 81.0 L122.1 88.6Z M141 118 a13 13 0 1 0 -26 0 a13 13 0 1 0 26 0Z" fill="#fff" fill-rule="evenodd"/>
+  <g filter="url(#sh)"><circle cx="200" cy="172" r="34" fill="#fbbf24"/></g>
+  <path d="M200 154v32M186 174l14 14 14 -14" fill="none" stroke="#052e2b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
