@@ -1047,6 +1047,7 @@ impl Ui {
             Some(snapshot) => system::page(
                 snapshot,
                 unit,
+                self.tweaks.as_ref().map(|status| &status["config"]),
                 &self.system_view,
                 unix_now(),
                 Action::System,
@@ -1091,7 +1092,7 @@ impl Ui {
 
     fn switch_tab(&mut self, tab: Tab) {
         self.store.detail = None;
-        self.system_view.back();
+        self.system_view.reset();
         self.status.clear();
         self.tab = tab;
         match tab {
@@ -1100,7 +1101,9 @@ impl Ui {
                 self.load_tweaks(Service::Block, None, None);
                 self.load_tweaks(Service::Patch, None, None);
             }
-            Tab::System | Tab::Store => {}
+            // The System tab's groups carry tv-blockd's switches.
+            Tab::System => self.load_tweaks(Service::Block, None, None),
+            Tab::Store => {}
         }
         self.render();
     }
@@ -1222,12 +1225,10 @@ impl Ui {
                 self.refresh_grants();
             }
             Action::Tweak(key) => self.apply_tweak(&key),
+            Action::System(system::Action::Tweak(key)) => self.apply_tweak(&key),
             Action::System(action) => {
                 self.system_view.act(&action);
-                if matches!(
-                    action,
-                    system::Action::Open(_) | system::Action::AllProcesses
-                ) {
+                if SystemView::opens(&action) {
                     if let Some(screen) = self.screen.as_mut() {
                         screen.fresh_page();
                     }

@@ -155,32 +155,39 @@ Each switch or chip sends the daemon's whole edited config with `set`
 
 ### System
 
-What runs on the TV, told by service and app rather than by process
-(`src/system.rs`), refreshed every 3 s from tv-blockd's `system` request
-while the tab is open:
-- under the title: uptime, how many services and apps run, storage IO;
-  meters for CPU (user and system), memory (used,
-  then cache), swap and the GPU (Mali `dvfs_usage`, averaged);
-- **TV suite** (our `tv-*` daemons), **Samsung services** and **Apps**, each
-  with its title (the unit's description, or the app's label from the
-  package database), what it uses and how long it has run; the ten largest
-  in memory, then a row for the rest;
-- **More**: **All processes** (the htop-style table: per-core meters, sort
-  chips, every process with its owner; kernel threads behind a chip),
-  **Other processes** (launchpad, boot scripts), and **Stopped services**,
-  which opens the units that are not running: those a tweak stopped first
-  (naming the tweak), then those that ran at start and finished, then the
-  rest, failed ones with why in words ("kept stopping soon after it started
-  (10 restarts), so systemd gave up").
+What the TV is doing, by purpose rather than by process (`src/system.rs`),
+refreshed every 3 s from tv-blockd's `system` request while the tab is open:
+- under the title: uptime and how many programs run; meters for CPU (user
+  and system) and memory (used, then cache);
+- **What's using your TV**: a row per purpose (Home screen & menus, Apps,
+  Watching TV, Art mode, Phones/casting/SmartThings, Voice & Bixby,
+  Bluetooth/USB, Network, Ads/tracking/reports, Updates, TV suite), largest
+  in memory first, each naming its biggest programs; "The system itself"
+  (what the TV needs to run, and Samsung services that do not say what they
+  are for) comes last;
+- **Advanced**: **All processes** (the htop-style table: per-core meters,
+  sort chips, every process with its owner; kernel threads behind a chip)
+  and **Services that are not running** (the ones a tweak stopped first,
+  naming it; failed ones with why in words).
 
-OK on a service or app opens its page: what it uses, a status in sentences
-(running or why it failed, what starts it, whether systemd restarts it,
-masked), its processes, the command, the unit file (OK shows it) and, for
-TV suite's daemons, their log (Samsung's firmware runs without journald and
-sends its services' output to `/dev/null`, so theirs have none). The page asks
-tv-blockd's `unit` when it opens and with every refresh. BACK returns to
-the row that opened it. Down past the last row keeps scrolling, so text
-below it (a unit file) can be read; Up scrolls back first.
+A purpose's page has the tweaks that switch parts of it off (AirPlay, the
+preloads, HbbTV, telemetry, ACR, ads, auto-update; the same settings as the
+Tweaks tab), then each running program with one sentence on what it does
+and what it uses, then what TV suite keeps stopped there. A program's page
+says what it does, what it uses and whether it runs; **Technical details**
+opens the unit (or app id), what starts it, systemd's restart policy, the
+command, the unit file (OK shows it), its processes and, for TV suite's
+daemons, their log (Samsung's firmware runs without journald and sends its
+services' output to `/dev/null`, so theirs have none). It asks tv-blockd's
+`unit` when it opens and with every refresh. BACK goes back the way it came
+(program, purpose, overview), to the row that opened each page. Down past
+the last row keeps scrolling, so text below it (a unit file) can be read.
+
+The sentences come from `src/programs.rs`, written by hand from what runs on
+tv-living. Samsung services that say nothing about themselves and are not
+documented anywhere public are listed as such rather than guessed at; what
+is not in the list falls under Apps (an app) or The system itself (a
+service).
 
 What each option's processes use is on the Tweaks switches, which poll the
 same request while that tab is open.

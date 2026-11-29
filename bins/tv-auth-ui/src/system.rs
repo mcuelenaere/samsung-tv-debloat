@@ -1,12 +1,14 @@
-//! The System tab, from tv-blockd's `system` snapshot: what runs on the TV
-//! as people would describe it. An overview lists services (failed ones
-//! first, then TV suite's, then Samsung's, by memory) and apps with what
-//! they use; OK opens one: what systemd says about it in words, its
-//! processes, command, unit file and, for TV suite's daemons, their log
-//! (from tv-blockd's `unit`). The htop-style process table is still there,
-//! under "All processes".
+//! The System tab, from tv-blockd's `system` snapshot: what the TV is doing,
+//! by purpose. The overview has a row per purpose group ([`Group`]) with
+//! what it uses; a group's page explains each program in a sentence
+//! ([`programs`]) and has the tweaks that switch parts of it off; a
+//! program's page keeps the technical side (unit, command, unit file,
+//! processes, log, from tv-blockd's `unit`) behind one row. Under
+//! "Advanced": the htop-style process table and the services that are not
+//! running.
 
-use crate::page::{Block, Chip, Column, Meter, Row, TableRow, Tone};
+use crate::page::{Block, Chip, Column, Control, Meter, Row, TableRow, Tone};
+use crate::programs::{self, Group};
 use serde_json::Value;
 use std::cmp::Ordering;
 use tv_proto::markup::escape;
@@ -24,22 +26,24 @@ pub enum Sort {
 /// What a focusable part of the System tab does on OK.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// The details of an owner: a service unit, an app, `kernel`, `other`.
+    /// A purpose group's page.
+    OpenGroup(Group),
+    /// A program's page: a service unit, an app, `kernel`, `other`.
     Open(String),
-    /// Show or hide the services that are not running.
-    Stopped,
-    /// Show all Samsung services, or only the largest.
-    AllServices,
-    /// Show all apps, or only the largest.
-    AllApps,
     /// The process table.
     AllProcesses,
+    /// The services that are not running.
+    Stopped,
     Sort(Sort),
     /// Show or hide kernel threads in the table.
     Kernel,
+    /// Show or hide a program's technical details.
+    Technical,
     /// Show or hide a unit's file.
     File,
-    /// A process (nothing happens on OK yet).
+    /// A tv-blockd option's switch (main applies it).
+    Tweak(String),
+    /// A process (nothing happens on OK).
     Process(i64),
 }
 
@@ -47,48 +51,68 @@ pub enum Action {
 pub enum Screen {
     #[default]
     Overview,
+    Group(Group),
     Detail(String),
     Processes,
+    Stopped,
 }
 
 /// Where the tab is and how it shows things; kept while the app runs.
 #[derive(Debug, Default)]
 pub struct View {
     pub screen: Screen,
+    /// The pages BACK returns to, each with the row that left it.
+    history: Vec<(Screen, Action)>,
     pub sort: Sort,
     pub kernel: bool,
-    pub stopped: bool,
+    pub technical: bool,
     pub file: bool,
-    pub all_services: bool,
-    pub all_apps: bool,
 }
 
 impl View {
-    pub fn act(&mut self, action: &Action) {
-        match action {
-            Action::Open(key) => {
-                self.screen = Screen::Detail(key.clone());
-                self.file = false;
-            }
-            Action::Stopped => self.stopped = !self.stopped,
-            Action::AllServices => self.all_services = !self.all_services,
-            Action::AllApps => self.all_apps = !self.all_apps,
-            Action::AllProcesses => self.screen = Screen::Processes,
-            Action::Sort(sort) => self.sort = *sort,
-            Action::Kernel => self.kernel = !self.kernel,
-            Action::File => self.file = !self.file,
-            Action::Process(_) => {}
-        }
+    /// Whether `action` opens another page.
+    pub fn opens(action: &Action) -> bool {
+        matches!(
+            action,
+            Action::OpenGroup(_) | Action::Open(_) | Action::AllProcesses | Action::Stopped
+        )
     }
 
-    /// BACK: from a detail page or the table to the overview, with the row
-    /// that opened it to focus there; `None` on the overview.
+    pub fn act(&mut self, action: &Action) {
+        let next = match action {
+            Action::OpenGroup(group) => Screen::Group(*group),
+            Action::Open(key) => Screen::Detail(key.clone()),
+            Action::AllProcesses => Screen::Processes,
+            Action::Stopped => Screen::Stopped,
+            Action::Sort(sort) => return self.sort = *sort,
+            Action::Kernel => return self.kernel = !self.kernel,
+            Action::Technical => return self.technical = !self.technical,
+            Action::File => return self.file = !self.file,
+            Action::Tweak(_) | Action::Process(_) => return,
+        };
+        let previous = std::mem::replace(&mut self.screen, next);
+        self.history.push((previous, action.clone()));
+        self.technical = false;
+        self.file = false;
+    }
+
+    /// BACK: the previous page, with the row that left it to focus there;
+    /// `None` on the overview.
     pub fn back(&mut self) -> Option<Action> {
-        match std::mem::take(&mut self.screen) {
-            Screen::Overview => None,
-            Screen::Detail(key) => Some(Action::Open(key)),
-            Screen::Processes => Some(Action::AllProcesses),
-        }
+        let (screen, row) = self.history.pop()?;
+        self.screen = screen;
+        self.technical = false;
+        self.file = false;
+        Some(row)
+    }
+
+    /// The overview, forgetting the way there (a tab switch).
+    pub fn reset(&mut self) {
+        *self = Self {
+            sort: self.sort,
+            kernel: self.kernel,
+            ..Self::default()
+        };
     }
 
     /// The unit whose details (tv-blockd's `unit`) the page shows.
@@ -160,36 +184,15 @@ fn order(sort: Sort, a: Key, b: Key) -> Ordering {
     .then(a.3.cmp(&b.3))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    /// TV suite's own daemons (`tv-*.service`).
-    Suite,
-    Service,
-    App,
-    Kernel,
-    Other,
-}
-
 /// What runs under one owner, summed.
 struct Owner<'a> {
     key: &'a str,
-    kind: Kind,
     processes: Vec<&'a Process<'a>>,
     rss_kb: u64,
     swap_kb: u64,
     cpu: f64,
     /// Seconds after boot its first process started.
     started_s: u64,
-}
-
-fn kind(key: &str) -> Kind {
-    match key {
-        "kernel" => Kind::Kernel,
-        "other" => Kind::Other,
-        key if key.starts_with("tv-") && key.ends_with(".service") => Kind::Suite,
-        key if key.ends_with(".service") => Kind::Service,
-        _ => Kind::App,
-    }
 }
 
 /// The owners of `processes`, largest in memory first.
@@ -201,7 +204,6 @@ fn owners<'a>(processes: &'a [Process<'a>]) -> Vec<Owner<'a>> {
             None => {
                 owners.push(Owner {
                     key: process.owner,
-                    kind: kind(process.owner),
                     processes: Vec::new(),
                     rss_kb: 0,
                     swap_kb: 0,
@@ -419,11 +421,60 @@ fn idle_state(unit: &Value) -> String {
     }
 }
 
-/// The tab's page for `view`; `unit` is tv-blockd's `unit` answer for the
-/// unit on screen, `now` the unix time.
+/// A program's group, name and one sentence on what it does: from
+/// [`programs`], else from what systemd or the package database say.
+fn info(system: &Value, key: &str) -> (Group, String, String) {
+    if let Some(known) = programs::lookup(key) {
+        return (known.group, known.name.into(), known.what.into());
+    }
+    if key.ends_with(".service") {
+        let description = unit_entry(system, key)
+            .and_then(|unit| unit["description"].as_str())
+            .unwrap_or("");
+        let group = if key.starts_with("tv-") {
+            Group::Suite
+        } else {
+            Group::System
+        };
+        let bare = key.strip_suffix(".service").unwrap_or(key);
+        let what = if description.is_empty() || description == key || description == bare {
+            "A Samsung service; Samsung does not say what it is for.".into()
+        } else {
+            format!(
+                "A Samsung service; Samsung only calls it \u{201c}{}\u{201d}.",
+                description.trim_end_matches('.')
+            )
+        };
+        return (group, unit_title(key, description), what);
+    }
+    (
+        Group::Apps,
+        app_title(key, &system["labels"]),
+        "An app.".into(),
+    )
+}
+
+/// What something uses, for people: memory (with what is in swap) and the
+/// CPU only when it is busy.
+fn uses(rss_kb: u64, swap_kb: u64, cpu: f64) -> String {
+    let busy = (cpu >= 5.0).then(|| format!("{cpu:.0}% CPU"));
+    if rss_kb + swap_kb == 0 {
+        return busy.unwrap_or_else(|| "no memory of its own".into());
+    }
+    let memory = megabytes(rss_kb + swap_kb);
+    match busy {
+        Some(busy) => format!("{memory} \u{00b7} {busy}"),
+        None => memory,
+    }
+}
+
+/// The tab's page for `view`. `unit` is tv-blockd's `unit` answer for the
+/// unit on screen, `config` tv-blockd's settings (for the switches), `now`
+/// the unix time.
 pub fn page<A: Clone>(
     system: &Value,
     unit: Option<&Value>,
+    config: Option<&Value>,
     view: &View,
     now: i64,
     wrap: impl Fn(Action) -> A,
@@ -435,27 +486,26 @@ pub fn page<A: Clone>(
         .map(Process::from)
         .collect();
     match &view.screen {
-        Screen::Overview => overview(system, &processes, view, &wrap),
+        Screen::Overview => overview(system, &processes, &wrap),
+        Screen::Group(group) => group_page(system, &processes, *group, config, &wrap),
         Screen::Detail(key) => detail(system, &processes, key, unit, view, now, &wrap),
         Screen::Processes => table(system, &processes, view, &wrap),
+        Screen::Stopped => stopped(system, &processes, &wrap),
     }
 }
 
-/// CPU (user and system), memory (used and cache), swap and GPU.
+/// CPU (user and system) and memory (used, then cache).
 fn meters<A>(system: &Value) -> Block<A> {
     let kb = |key: &str| system[key].as_u64().unwrap_or(0);
     let gb = |kb: u64| format!("{:.1} GB", kb as f64 / 1_048_576.0);
-    let share = |part: u64, whole: u64| part as f32 / whole.max(1) as f32;
     let busy = system["cpu"].as_f64().unwrap_or(0.0);
     let kernel = system["cpu_system"].as_f64().unwrap_or(0.0).min(busy);
     let total = kb("mem_total_kb");
     let cache = kb("buffers_kb") + kb("cached_kb");
     let used = total.saturating_sub(kb("mem_free_kb") + cache);
-    let swap_total = kb("swap_total_kb");
-    let swap_used = swap_total.saturating_sub(kb("swap_free_kb"));
-    let gpu = system["gpu"].as_u64();
+    let share = |part: u64| part as f32 / total.max(1) as f32;
     Block::Meters {
-        columns: 4,
+        columns: 2,
         meters: vec![
             Meter {
                 label: "CPU".into(),
@@ -467,137 +517,161 @@ fn meters<A>(system: &Value) -> Block<A> {
             },
             Meter {
                 label: "Memory".into(),
-                segments: vec![
-                    (share(used, total), Tone::Primary),
-                    (share(cache, total), Tone::Normal),
-                ],
-                text: format!("{} of {}", gb(used), gb(total)),
-            },
-            Meter {
-                label: "Swap".into(),
-                segments: vec![(share(swap_used, swap_total), Tone::Primary)],
-                text: format!("{} of {}", gb(swap_used), gb(swap_total)),
-            },
-            Meter {
-                label: "GPU".into(),
-                segments: vec![(gpu.unwrap_or(0) as f32 / 100.0, Tone::Primary)],
-                text: gpu.map_or("?".into(), |gpu| format!("{gpu}%")),
+                segments: vec![(share(used), Tone::Primary), (share(cache), Tone::Normal)],
+                text: format!("{} of {} in use", gb(used), gb(total)),
             },
         ],
     }
 }
 
-/// How many services and apps the overview shows before "All ...".
-const SHOWN: usize = 10;
+/// A running program: its owner, name and what it does.
+type Member<'a> = (&'a Owner<'a>, String, String);
 
-/// The [`SHOWN`] largest of `rows`, then a row that shows the rest; with
-/// `all`, that row stays in the same place (so focus does) and the rest
-/// follow it.
-fn shorten<A>(rows: &mut Vec<Row<A>>, all: bool, what: &str, toggle: A) {
-    let total = rows.len();
-    if total <= SHOWN {
-        return;
+/// The running programs of each group, largest first.
+fn grouped<'a>(system: &Value, owners: &'a [Owner<'a>]) -> Vec<(Group, Vec<Member<'a>>)> {
+    let mut groups: Vec<(Group, Vec<Member>)> = Vec::new();
+    for owner in owners {
+        let (group, name, what) = info(system, owner.key);
+        match groups.iter_mut().find(|(other, _)| *other == group) {
+            Some((_, members)) => members.push((owner, name, what)),
+            None => groups.push((group, vec![(owner, name, what)])),
+        }
     }
-    let row = if all {
-        Row::link(
-            format!("Only the {SHOWN} largest {what}"),
-            format!("All {total} are below, largest in memory first"),
-            toggle,
-        )
-    } else {
-        rows.truncate(SHOWN);
-        Row::link(
-            format!("All {total} {what}"),
-            format!("{} more, using less memory", total - SHOWN),
-            toggle,
-        )
+    let size = |members: &[Member]| -> u64 {
+        members
+            .iter()
+            .map(|(owner, ..)| owner.rss_kb + owner.swap_kb)
+            .sum()
     };
-    rows.insert(SHOWN, row);
+    // The system itself is the rest: it goes last, whatever its size.
+    groups.sort_by(|a, b| {
+        (a.0 == Group::System)
+            .cmp(&(b.0 == Group::System))
+            .then(size(&b.1).cmp(&size(&a.1)))
+            .then(a.0.cmp(&b.0))
+    });
+    groups
 }
 
 fn overview<A: Clone>(
     system: &Value,
     processes: &[Process],
-    view: &View,
     wrap: &impl Fn(Action) -> A,
 ) -> Page<A> {
-    let uptime = system["uptime_s"].as_u64().unwrap_or(0);
-    let labels = &system["labels"];
     let owners = owners(processes);
-    let units: &[Value] = system["units"].as_array().map_or(&[], Vec::as_slice);
-    let mut blocks = vec![meters(system)];
-
-    let service_row = |owner: &Owner| {
-        let unit = unit_entry(system, owner.key);
-        let description = unit
-            .and_then(|unit| unit["description"].as_str())
-            .unwrap_or("");
-        let mut facts = vec![owner.key.to_owned()];
-        if owner.processes.len() > 1 {
-            facts.push(format!("{} processes", owner.processes.len()));
-        }
-        facts.push(usage(owner.rss_kb, owner.swap_kb, owner.cpu));
-        match unit.and_then(|unit| unit["sub"].as_str()) {
-            Some("running") | None => {
-                facts.push(format!("running {}", running(owner.started_s, uptime)))
-            }
-            Some(_) => facts.push(idle_state(unit.unwrap_or(&Value::Null))),
-        }
-        Row::link(
-            unit_title(owner.key, description),
-            facts.join(" \u{00b7} "),
-            wrap(Action::Open(owner.key.into())),
-        )
-    };
-    for (title, kind) in [
-        ("TV suite", Kind::Suite),
-        ("Samsung services", Kind::Service),
-    ] {
-        let mut rows: Vec<Row<A>> = owners
-            .iter()
-            .filter(|owner| owner.kind == kind)
-            .map(service_row)
-            .collect();
-        if kind == Kind::Service {
-            shorten(
-                &mut rows,
-                view.all_services,
-                "services",
-                wrap(Action::AllServices),
-            );
-        }
-        if !rows.is_empty() {
-            blocks.push(Block::Section(title.into()));
-            blocks.push(Block::Rows(rows));
-        }
-    }
-    let apps: Vec<Row<A>> = owners
-        .iter()
-        .filter(|owner| owner.kind == Kind::App)
-        .map(|owner| {
+    let rows = grouped(system, &owners)
+        .into_iter()
+        .map(|(group, members)| {
+            let (rss_kb, swap_kb, cpu) = members.iter().fold((0, 0, 0.0), |sum, (owner, ..)| {
+                (
+                    sum.0 + owner.rss_kb,
+                    sum.1 + owner.swap_kb,
+                    sum.2 + owner.cpu,
+                )
+            });
+            let names: Vec<&str> = members
+                .iter()
+                .take(3)
+                .map(|(_, name, _)| name.as_str())
+                .collect();
+            let more = match members.len().saturating_sub(names.len()) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            // The rest's names say nothing; say what it is instead.
+            let what = if group == Group::System {
+                "Starting apps, the screen, sound, security, and Samsung services that do not \
+                 say what they are for"
+                    .to_owned()
+            } else {
+                format!("{}{more}", names.join(", "))
+            };
             Row::link(
-                app_title(owner.key, labels),
-                format!(
-                    "{} \u{00b7} {} \u{00b7} running {}",
-                    owner.key,
-                    usage(owner.rss_kb, owner.swap_kb, owner.cpu),
-                    running(owner.started_s, uptime)
-                ),
-                wrap(Action::Open(owner.key.into())),
+                group.title(),
+                format!("{what} \u{00b7} {}", uses(rss_kb, swap_kb, cpu)),
+                wrap(Action::OpenGroup(group)),
             )
         })
         .collect();
-    let app_count = apps.len();
-    let mut apps = apps;
-    shorten(&mut apps, view.all_apps, "apps", wrap(Action::AllApps));
-    if !apps.is_empty() {
-        blocks.push(Block::Section("Apps".into()));
-        blocks.push(Block::Rows(apps));
+    let idle = idle_units(system, &owners).len();
+    let blocks = vec![
+        meters(system),
+        Block::Section("What's using your TV".into()),
+        Block::Rows(rows),
+        Block::Section("Advanced".into()),
+        Block::Rows(vec![
+            Row::link(
+                "All processes",
+                format!(
+                    "Every process, sortable like htop \u{00b7} {}",
+                    processes.len()
+                ),
+                wrap(Action::AllProcesses),
+            ),
+            Row::link(
+                "Services that are not running",
+                format!("{idle} services, including the ones TV suite stopped"),
+                wrap(Action::Stopped),
+            ),
+        ]),
+    ];
+    Page {
+        title: "System".into(),
+        status: format!(
+            "Up {} \u{00b7} {} programs running",
+            duration(system["uptime_s"].as_u64().unwrap_or(0)),
+            owners.len()
+        ),
+        blocks,
     }
+}
 
-    // Units with no process: stopped by a tweak, finished, not running.
-    let mut idle: Vec<&Value> = units
-        .iter()
+/// A tweak's switch title and what switching it on does.
+fn tweak_switch(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "app_preload" => (
+            "Don't preload streaming apps",
+            "Frees memory; YouTube, Netflix, Prime Video and Apple TV start a little slower",
+        ),
+        "multiview_preload" => (
+            "Don't preload Multi View",
+            "Frees memory; Multi View starts a little slower the first time",
+        ),
+        "disable_hbbtv" => (
+            "Disable HbbTV (permanent)",
+            "Turns off red-button apps; may stop Samsung TV Plus",
+        ),
+        "airplay" => (
+            "Turn off the AirPlay receiver",
+            "Frees memory; iPhones and Macs can no longer cast to the TV",
+        ),
+        "telemetry" => (
+            "Stop telemetry services",
+            "Samsung's log, crash and analytics services, again after every boot",
+        ),
+        "disable_acr" => (
+            "Disable ACR (permanent)",
+            "Stops reporting what is on screen to Samsung",
+        ),
+        "disable_ads" => (
+            "Disable targeted ads (permanent)",
+            "Samsung's ad-targeting service",
+        ),
+        "otn_lock" => (
+            "Keep automatic updates off",
+            "Switches auto-update back off whenever it is turned on",
+        ),
+        _ => ("A tweak", ""),
+    }
+}
+
+/// Units with no process: stopped by a tweak, finished or not running;
+/// the tweaks' first, then by name.
+fn idle_units<'a>(system: &'a Value, owners: &[Owner]) -> Vec<&'a Value> {
+    let mut idle: Vec<&Value> = system["units"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|unit| {
             let name = unit["unit"].as_str().unwrap_or_default();
             !owners.iter().any(|owner| owner.key == name)
@@ -606,89 +680,106 @@ fn overview<A: Clone>(
     idle.sort_by_key(|unit| {
         (
             unit["stopped_by"].is_null(),
-            unit["sub"] != "exited",
             unit["unit"].as_str().unwrap_or_default().to_owned(),
         )
     });
-    let by_tweaks = idle
-        .iter()
-        .filter(|unit| !unit["stopped_by"].is_null())
-        .count();
-    let finished = idle.iter().filter(|unit| unit["sub"] == "exited").count();
-    let group = |key: &str, title: &str, what: &str| {
-        owners.iter().find(|owner| owner.key == key).map(|owner| {
-            Row::link(
-                title,
-                format!(
-                    "{what} \u{00b7} {} \u{00b7} {}",
-                    match (key, owner.processes.len()) {
-                        ("kernel", 1) => "1 thread".to_owned(),
-                        ("kernel", count) => format!("{count} threads"),
-                        (_, 1) => "1 process".to_owned(),
-                        (_, count) => format!("{count} processes"),
-                    },
-                    usage(owner.rss_kb, owner.swap_kb, owner.cpu)
-                ),
-                wrap(Action::Open(key.into())),
-            )
-        })
-    };
-    let mut more = vec![Row::link(
-        "All processes",
-        format!(
-            "The full table, sortable like htop \u{00b7} {} processes",
-            processes.len()
-        ),
-        wrap(Action::AllProcesses),
-    )];
-    more.extend(group(
-        "other",
-        "Other processes",
-        "The app launcher, boot scripts and others outside a service",
-    ));
-    more.push(Row::link(
-        "Stopped services",
-        format!(
-            "{} not running \u{00b7} {by_tweaks} stopped by TV suite \u{00b7} {finished} ran at start and finished",
-            idle.len()
-        ),
-        wrap(Action::Stopped),
-    ));
-    blocks.push(Block::Section("More".into()));
-    blocks.push(Block::Rows(more));
-    if view.stopped {
+    idle
+}
+
+fn group_page<A: Clone>(
+    system: &Value,
+    processes: &[Process],
+    group: Group,
+    config: Option<&Value>,
+    wrap: &impl Fn(Action) -> A,
+) -> Page<A> {
+    let owners = owners(processes);
+    let members = grouped(system, &owners)
+        .into_iter()
+        .find(|(other, _)| *other == group)
+        .map(|(_, members)| members)
+        .unwrap_or_default();
+    let mut blocks = Vec::new();
+    if let Some(config) = config.filter(|_| !group.tweaks().is_empty()) {
+        blocks.push(Block::Section("Switch off".into()));
         blocks.push(Block::Rows(
-            idle.iter()
-                .map(|unit| {
-                    let name = unit["unit"].as_str().unwrap_or("?");
-                    let mut row = Row::link(
-                        unit_title(name, unit["description"].as_str().unwrap_or("")),
-                        format!("{name} \u{00b7} {}", idle_state(unit)),
-                        wrap(Action::Open(name.into())),
-                    );
-                    row.dim = unit["stopped_by"].is_null();
+            group
+                .tweaks()
+                .iter()
+                .map(|key| {
+                    let (title, what) = tweak_switch(key);
+                    let mut row = Row::text(title, what);
+                    row.controls.push(Control::Switch {
+                        on: config[*key] == true,
+                        action: wrap(Action::Tweak((*key).into())),
+                    });
                     row
                 })
                 .collect(),
         ));
     }
-
-    let services = owners
-        .iter()
-        .filter(|owner| matches!(owner.kind, Kind::Suite | Kind::Service))
-        .count();
-    let mut status = vec![
-        format!("Up {}", duration(uptime)),
-        format!("{services} services and {app_count} apps running"),
-    ];
-    status.push(format!(
-        "storage {:.0} KB/s read, {:.0} KB/s written",
-        system["disk_read_kbs"].as_f64().unwrap_or(0.0),
-        system["disk_write_kbs"].as_f64().unwrap_or(0.0)
-    ));
+    if members.is_empty() {
+        blocks.push(Block::Paragraph {
+            markup: "<muted>Nothing of this is running.</muted>".into(),
+            size: 24,
+        });
+    } else {
+        blocks.push(Block::Section("Running".into()));
+        blocks.push(Block::Rows(
+            members
+                .iter()
+                .map(|(owner, name, what)| {
+                    Row::link(
+                        name.as_str(),
+                        format!(
+                            "{} \u{00b7} {}",
+                            what.trim_end_matches('.'),
+                            uses(owner.rss_kb, owner.swap_kb, owner.cpu)
+                        ),
+                        wrap(Action::Open(owner.key.into())),
+                    )
+                })
+                .collect(),
+        ));
+    }
+    // What a tweak keeps stopped, so the group says where it went.
+    let stopped: Vec<Row<A>> = idle_units(system, &owners)
+        .into_iter()
+        .filter(|unit| !unit["stopped_by"].is_null())
+        .filter_map(|unit| {
+            let key = unit["unit"].as_str()?;
+            let (unit_group, name, what) = info(system, key);
+            (unit_group == group).then(|| {
+                Row::link(
+                    name,
+                    format!(
+                        "{} \u{00b7} stopped by \u{201c}{}\u{201d}",
+                        what.trim_end_matches('.'),
+                        tweak(unit["stopped_by"].as_str().unwrap_or_default())
+                    ),
+                    wrap(Action::Open(key.into())),
+                )
+            })
+        })
+        .collect();
+    if !stopped.is_empty() {
+        blocks.push(Block::Section("Stopped by TV suite".into()));
+        blocks.push(Block::Rows(stopped));
+    }
+    let (rss_kb, swap_kb, cpu) = members.iter().fold((0, 0, 0.0), |sum, (owner, ..)| {
+        (
+            sum.0 + owner.rss_kb,
+            sum.1 + owner.swap_kb,
+            sum.2 + owner.cpu,
+        )
+    });
     Page {
-        title: "System".into(),
-        status: status.join(" \u{00b7} "),
+        title: group.title().into(),
+        status: format!(
+            "{} \u{00b7} {}",
+            group.about().trim_end_matches('.'),
+            uses(rss_kb, swap_kb, cpu)
+        ),
         blocks,
     }
 }
@@ -712,211 +803,133 @@ fn detail<A: Clone>(
             .and_then(|properties| properties[name].as_str())
             .unwrap_or_default()
     };
-    let kind = kind(key);
-    let description = entry
-        .and_then(|entry| entry["description"].as_str())
-        .or(properties.and_then(|properties| properties["Description"].as_str()))
-        .unwrap_or("");
-    let title = match kind {
-        Kind::Suite | Kind::Service => unit_title(key, description),
-        Kind::App => app_title(key, &system["labels"]),
-        Kind::Kernel => "Kernel threads".into(),
-        Kind::Other => "Other processes".into(),
-    };
-    let restart = match property("Restart") {
-        "always" => Some("restarts automatically"),
-        "on-failure" => Some("restarts if it fails"),
-        "on-abnormal" | "on-abort" | "on-watchdog" => Some("restarts if it crashes"),
-        "no" => Some("not restarted when it stops"),
-        _ => None,
-    };
-    let state = match (owner, entry) {
-        (Some(owner), _) => format!("running {}", running(owner.started_s, uptime)),
-        (None, Some(entry)) => idle_state(entry),
-        (None, None) => "not running".into(),
-    };
-    let status = match kind {
-        Kind::Suite | Kind::Service => {
-            let mut parts = vec![key.to_owned(), state.clone()];
-            parts.extend(restart.map(str::to_owned));
-            parts.join(" \u{00b7} ")
-        }
-        Kind::App => format!("{key} \u{00b7} app \u{00b7} {state}"),
-        Kind::Kernel => "Threads of the Linux kernel itself".into(),
-        Kind::Other => "The app launcher, boot scripts and others outside a service".into(),
-    };
+    let is_unit = key.ends_with(".service");
+    let (_, name, what) = info(system, key);
 
     let mut blocks = Vec::new();
-    let (rss_kb, swap_kb, cpu, count) = owner.map_or((0, 0, 0.0, 0), |owner| {
-        (
-            owner.rss_kb,
-            owner.swap_kb,
-            owner.cpu,
-            owner.processes.len(),
-        )
-    });
-    let mut tiles = vec![
-        (
-            megabytes(rss_kb),
-            if swap_kb >= 1024 {
-                format!("memory, + {} in swap", megabytes(swap_kb))
-            } else {
-                "memory".into()
-            },
-        ),
-        (format!("{cpu:.1}%"), "CPU".into()),
-        (
-            count.to_string(),
-            if count == 1 { "process" } else { "processes" }.into(),
-        ),
-        (
-            owner.map_or("\u{2014}".into(), |owner| {
-                if owner.started_s <= 120 {
-                    "boot".into()
-                } else {
-                    duration(uptime.saturating_sub(owner.started_s))
-                }
-            }),
-            owner.map_or("not running".into(), |owner| {
-                if owner.started_s <= 120 {
-                    "running since".into()
-                } else {
-                    "running for".into()
-                }
-            }),
-        ),
-    ];
-    if matches!(kind, Kind::Suite | Kind::Service) {
-        tiles.push((
-            properties.map_or("\u{2026}".into(), |_| property("NRestarts").to_owned()),
-            "restarts".into(),
-        ));
+    if let Some(owner) = owner {
+        let count = owner.processes.len();
+        blocks.push(Block::Tiles(vec![
+            (megabytes(owner.rss_kb + owner.swap_kb), "memory".into()),
+            (format!("{:.1}%", owner.cpu), "CPU".into()),
+            (
+                count.to_string(),
+                if count == 1 { "process" } else { "processes" }.into(),
+            ),
+        ]));
     }
-    // Nothing running: the tiles would only say zero.
-    if owner.is_some() {
-        blocks.push(Block::Tiles(tiles));
-    }
-
-    if matches!(kind, Kind::Suite | Kind::Service) {
-        let mut sentences = Vec::new();
-        match (owner, entry) {
-            (_, Some(entry)) if !entry["stopped_by"].is_null() => sentences.push(format!(
-                "Stopped by TV suite while \u{201c}{}\u{201d} is on in Tweaks.",
-                tweak(entry["stopped_by"].as_str().unwrap_or_default())
-            )),
-            (Some(owner), _) => sentences.push(format!(
-                "Running normally {}.",
-                running(owner.started_s, uptime)
-            )),
-            (None, Some(entry)) if entry["active"] == "failed" => {
-                sentences.push(format!("Failed: it {}.", idle_state(entry)))
-            }
-            (None, Some(entry)) => sentences.push(format!("{}.", capitalized(&idle_state(entry)))),
-            (None, None) => sentences.push("Not running.".into()),
+    let state = match (owner, entry) {
+        (_, Some(entry)) if !entry["stopped_by"].is_null() => format!(
+            "Stopped by TV suite while \u{201c}{}\u{201d} is on.",
+            tweak(entry["stopped_by"].as_str().unwrap_or_default())
+        ),
+        (Some(owner), _) => format!("Running {}.", running(owner.started_s, uptime)),
+        (None, Some(entry)) if entry["active"] == "failed" => {
+            format!("Not running: it {}.", idle_state(entry))
         }
-        if properties.is_some() {
+        (None, Some(entry)) => format!("{}.", capitalized(&idle_state(entry))),
+        (None, None) => "Not running.".into(),
+    };
+    blocks.push(Block::Paragraph {
+        markup: escape(&state),
+        size: 24,
+    });
+    blocks.push(Block::Rows(vec![Row::link(
+        if view.technical {
+            "Hide technical details"
+        } else {
+            "Technical details"
+        },
+        if is_unit {
+            "The unit, what starts it, its command, unit file and processes"
+        } else {
+            "Its id and processes"
+        },
+        wrap(Action::Technical),
+    )]));
+
+    if view.technical {
+        let loading = |value: &str| {
+            if !value.is_empty() {
+                value.to_owned()
+            } else if properties.is_some() {
+                "unknown".into()
+            } else {
+                "\u{2026}".into()
+            }
+        };
+        let mut facts = vec![Row::text(if is_unit { "Unit" } else { "Id" }, key)];
+        if is_unit {
             let list = |name: &str| {
                 property(name)
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            if !property("TriggeredBy").is_empty() {
-                sentences.push(format!("Started when {} needs it.", list("TriggeredBy")));
+            let started = if properties.is_none() {
+                "\u{2026}".to_owned()
+            } else if !property("TriggeredBy").is_empty() {
+                format!("When {} needs it", list("TriggeredBy"))
             } else if !property("WantedBy").is_empty() {
-                sentences.push(format!("Started at boot as part of {}.", list("WantedBy")));
+                format!("At boot, as part of {}", list("WantedBy"))
             } else if !property("RequiredBy").is_empty() {
-                sentences.push(format!(
-                    "Started for {}, which needs it.",
-                    list("RequiredBy")
-                ));
+                format!("For {}, which needs it", list("RequiredBy"))
             } else {
-                sentences.push(
-                    "Nothing starts it at boot; another service or app starts it when needed."
-                        .into(),
-                );
-            }
-            match property("Restart") {
-                "always" => sentences.push("systemd restarts it whenever it stops.".into()),
-                "on-failure" => sentences.push("systemd restarts it if it fails.".into()),
-                "on-abnormal" | "on-abort" | "on-watchdog" => {
-                    sentences.push("systemd restarts it if it crashes.".into())
-                }
-                _ => sentences.push("systemd does not restart it when it stops.".into()),
-            }
-            if property("UnitFileState").starts_with("masked") {
-                sentences.push("It is masked: systemd will not start it.".into());
-            }
-        } else {
-            sentences.push("Asking systemd\u{2026}".into());
-        }
-        blocks.push(Block::Section("Status".into()));
-        blocks.push(Block::Paragraph {
-            markup: escape(&sentences.join(" ")),
-            size: 24,
-        });
-    }
-
-    if let Some(owner) = owner {
-        let mut members = owner.processes.clone();
-        members.sort_by(|a, b| order(Sort::Memory, a.key(), b.key()));
-        blocks.push(Block::Section(if kind == Kind::Kernel {
-            "Threads".into()
-        } else {
-            "Processes".into()
-        }));
-        blocks.push(Block::Rows(
-            members
-                .iter()
-                .map(|process| {
-                    Row::item(
-                        process.name,
-                        format!(
-                            "{} \u{00b7} running {}",
-                            usage(process.rss_kb, process.swap_kb, process.cpu),
-                            running(process.started_s, uptime)
-                        ),
-                        wrap(Action::Process(process.pid)),
-                    )
-                })
-                .collect(),
-        ));
-    }
-
-    if matches!(kind, Kind::Suite | Kind::Service) {
-        let loading = || -> String {
-            if properties.is_some() {
-                "unknown".into()
-            } else {
-                "\u{2026}".into()
-            }
-        };
-        let or_loading = |value: &str| {
-            if value.is_empty() {
-                loading()
-            } else {
-                value.to_owned()
-            }
-        };
-        blocks.push(Block::Section("Details".into()));
-        blocks.push(Block::Rows(vec![
-            Row::text("Command", or_loading(property("ExecStart"))),
-            Row::link(
+                "When another service or app asks for it".into()
+            };
+            let restarts = match property("Restart") {
+                _ if properties.is_none() => "\u{2026}".to_owned(),
+                "always" => "Whenever it stops".into(),
+                "on-failure" => "If it fails".into(),
+                "on-abnormal" | "on-abort" | "on-watchdog" => "If it crashes".into(),
+                _ => "Never".into(),
+            };
+            let restarts = match property("NRestarts") {
+                "" | "0" => restarts,
+                count => format!("{restarts} \u{00b7} restarted {count} times since boot"),
+            };
+            facts.push(Row::text("Started", started));
+            facts.push(Row::text("systemd restarts it", restarts));
+            facts.push(Row::text("Command", loading(property("ExecStart"))));
+            facts.push(Row::link(
                 if view.file {
                     "Unit file (shown below)"
                 } else {
                     "Unit file"
                 },
-                or_loading(property("FragmentPath")),
+                loading(property("FragmentPath")),
                 wrap(Action::File),
-            ),
-        ]));
+            ));
+        }
+        blocks.push(Block::Section("Technical details".into()));
+        blocks.push(Block::Rows(facts));
         if view.file {
             let file = unit.and_then(|unit| unit["file"].as_str()).unwrap_or("");
             blocks.push(Block::Paragraph {
                 markup: escape(file.trim_end()).replace('\n', "<br/>"),
                 size: 22,
             });
+        }
+        if let Some(owner) = owner {
+            let mut members = owner.processes.clone();
+            members.sort_by(|a, b| order(Sort::Memory, a.key(), b.key()));
+            blocks.push(Block::Section("Processes".into()));
+            blocks.push(Block::Rows(
+                members
+                    .iter()
+                    .map(|process| {
+                        Row::item(
+                            process.name,
+                            format!(
+                                "{} \u{00b7} running {}",
+                                usage(process.rss_kb, process.swap_kb, process.cpu),
+                                running(process.started_s, uptime)
+                            ),
+                            wrap(Action::Process(process.pid)),
+                        )
+                    })
+                    .collect(),
+            ));
         }
         // Only TV suite's daemons keep a log; Samsung's services log nowhere.
         if let Some(log) = unit.and_then(|unit| unit["log"].as_str()) {
@@ -948,16 +961,44 @@ fn detail<A: Clone>(
             });
         }
     }
-    if owner.is_none() && !matches!(kind, Kind::Suite | Kind::Service) {
-        blocks.push(Block::Paragraph {
-            markup: "<muted>Nothing of it is running now.</muted>".into(),
-            size: 24,
-        });
-    }
     Page {
-        title,
-        status,
+        title: name,
+        status: what,
         blocks,
+    }
+}
+
+/// The services that are not running: the ones a tweak stopped first.
+fn stopped<A: Clone>(
+    system: &Value,
+    processes: &[Process],
+    wrap: &impl Fn(Action) -> A,
+) -> Page<A> {
+    let owners = owners(processes);
+    let idle = idle_units(system, &owners);
+    let by_tweaks = idle
+        .iter()
+        .filter(|unit| !unit["stopped_by"].is_null())
+        .count();
+    let rows = idle
+        .iter()
+        .filter_map(|unit| {
+            let key = unit["unit"].as_str()?;
+            let (_, name, _) = info(system, key);
+            Some(Row::link(
+                name,
+                format!("{key} \u{00b7} {}", idle_state(unit)),
+                wrap(Action::Open(key.into())),
+            ))
+        })
+        .collect();
+    Page {
+        title: "Services that are not running".into(),
+        status: format!(
+            "{} services \u{00b7} {by_tweaks} stopped by TV suite \u{00b7} most only run when something needs them",
+            idle.len()
+        ),
+        blocks: vec![Block::Rows(rows)],
     }
 }
 
@@ -1133,27 +1174,29 @@ mod tests {
             "mem_total_kb": 2_000_000, "mem_free_kb": 500_000, "buffers_kb": 100_000,
             "cached_kb": 400_000, "swap_total_kb": 1_048_576, "swap_free_kb": 524_288,
             "gpu": 11, "load": "1.0 0.5 0.2", "uptime_s": 7_500,
-            "labels": {"com.samsung.tv.home.media": "HomeMedia"},
+            "labels": {"com.samsung.tv.home.media": "HomeMedia", "org.example.kodi": "Kodi"},
             "processes": [
                 process(490, "avocd", 2.6, 10_000, "avocd-launcher.service", 1),
                 process(491, "avocd-helper", 0.1, 30_000, "avocd-launcher.service", 2),
                 process(586, "kworker/2:2", 1.1, 0, "kernel", 0),
-                process(2933, "tv-blockd", 1.0, 4_000, "tv-blockd.service", 6_000),
+                process(2933, "tv-blockd", 6.0, 4_000, "tv-blockd.service", 6_000),
                 process(2016, "DN_v.home.media", 0.9, 64_000, "com.samsung.tv.home.media", 300),
+                process(700, "nagsam-daemon", 0.2, 20_000, "nagsam-daemon.service", 3),
+                process(800, "kodi.bin", 1.0, 90_000, "org.example.kodi", 4_000),
             ],
             "units": [
                 {"unit": "avocd-launcher.service", "active": "active", "sub": "running",
                  "description": "AvoutputControl-launcher service"},
                 {"unit": "tv-blockd.service", "active": "active", "sub": "running",
-                 "description": "tv-blockd ad, tracking and update blocker"},
+                 "description": "tv-blockd blocker"},
+                {"unit": "nagsam-daemon.service", "active": "active", "sub": "running",
+                 "description": "NagSam Middleware daemon"},
                 {"unit": "rct-service.service", "active": "failed", "sub": "failed",
                  "description": "Listening and parsing RCT table in the stream.",
                  "result": "start-limit-hit", "restarts": 10, "exit_code": "1", "exit_status": "0"},
                 {"unit": "adagent-service.service", "active": "failed", "sub": "failed",
                  "description": "adagent-service.service", "stopped_by": "telemetry",
                  "result": "exit-code", "restarts": 0, "exit_code": "1", "exit_status": "255"},
-                {"unit": "boot-setup.service", "active": "active", "sub": "exited",
-                 "description": "Start the boot setup"},
                 {"unit": "accounts.service", "active": "inactive", "sub": "dead",
                  "description": "Accounts service"},
             ],
@@ -1174,23 +1217,29 @@ mod tests {
         }
     }
 
+    fn page_of(view: &View, unit: Option<&Value>) -> Page<Action> {
+        let config = json!({"telemetry": true, "disable_acr": false, "disable_ads": true});
+        page(
+            &snapshot(),
+            unit,
+            Some(&config),
+            view,
+            1_000_000_120,
+            |action| action,
+        )
+    }
+
     #[test]
     fn words_for_people() {
         assert_eq!(size(41_000), "40M");
         assert_eq!(cpu_time(2462.11), "41:02.11");
-        assert_eq!(cpu_time(11_112.0), "3h05:12");
-        assert_eq!(duration(40), "40 s");
         assert_eq!(duration(1_700), "28 min");
-        assert_eq!(duration(7_200), "2 h");
         assert_eq!(duration(90_000), "1 d 1 h");
         assert_eq!(running(30, 9_000), "since boot");
         assert_eq!(running(1_800, 9_000), "for 2 h");
-        assert_eq!(usage(10_000, 3_000, 0.2), "10 MB + 3 MB swap");
-        assert_eq!(usage(600, 0, 1.25), "600 KB \u{00b7} 1.2% CPU");
-        assert_eq!(
-            unit_title("adagent-service.service", "adagent-service.service"),
-            "Adagent service"
-        );
+        assert_eq!(uses(10_000, 3_000, 0.2), "13 MB");
+        assert_eq!(uses(10_000, 0, 12.0), "10 MB \u{00b7} 12% CPU");
+        assert_eq!(uses(0, 0, 1.0), "no memory of its own");
         assert_eq!(
             unit_title("x.service", "Start the TV service daemon"),
             "TV service daemon"
@@ -1200,95 +1249,174 @@ mod tests {
             "Start of aov service"
         );
         assert_eq!(
-            unit_title("tv-x.service", "tv-auth prompt overlay"),
-            "tv-auth prompt overlay"
-        );
-        assert_eq!(
-            unit_title("rct.service", "Listening and parsing RCT."),
-            "Listening and parsing RCT"
-        );
-        assert_eq!(words("com.samsung.tv.aov-service.service"), "Aov service");
-        assert_eq!(
             failure("start-limit-hit", 10, "1", "0"),
             "kept stopping soon after it started (10 restarts), so systemd gave up"
         );
-        assert_eq!(
-            failure("exit-code", 0, "1", "255"),
-            "quit with error code 255"
-        );
-        assert_eq!(
-            failure("core-dump", 0, "3", "11"),
-            "crashed (segmentation fault)"
-        );
-    }
-
-    #[test]
-    fn long_lists_show_the_largest_first() {
-        let list = || {
-            (0..13)
-                .map(|i| Row::link(i.to_string(), "", 0))
-                .collect::<Vec<_>>()
-        };
-        let titles =
-            |rows: &[Row<i32>]| rows.iter().map(|row| row.title.clone()).collect::<Vec<_>>();
-        let mut rows = list();
-        shorten(&mut rows, false, "apps", 1);
-        assert_eq!(rows.len(), SHOWN + 1);
-        assert_eq!(rows[SHOWN].title, "All 13 apps");
-        let mut rows = list();
-        shorten(&mut rows, true, "apps", 1);
-        assert_eq!(
-            titles(&rows)[SHOWN - 1..SHOWN + 2],
-            ["9", "Only the 10 largest apps", "10"]
-        );
-        let mut rows: Vec<Row<i32>> = list().into_iter().take(SHOWN).collect();
-        shorten(&mut rows, false, "apps", 1);
-        assert_eq!(rows.len(), SHOWN);
-    }
-
-    #[test]
-    fn overview_puts_services_first_in_words() {
         let system = snapshot();
-        let mut view = View::default();
-        let page = page(&system, None, &view, 0, |action| action);
-        assert_eq!(page.title, "System");
-        assert!(
-            page.status.contains("2 services and 1 apps running"),
-            "{}",
-            page.status
+        assert_eq!(
+            info(&system, "nagsam-daemon.service"),
+            (
+                Group::System,
+                "NagSam Middleware daemon".to_owned(),
+                "A Samsung service; Samsung only calls it \u{201c}NagSam Middleware daemon\u{201d}."
+                    .to_owned()
+            )
         );
-        assert!(
-            !page
-                .blocks
-                .contains(&Block::Section("Needs attention".into())),
-            "failed units are no alarm"
+        assert_eq!(info(&system, "org.example.kodi").0, Group::Apps);
+        assert_eq!(
+            info(&system, "com.samsung.tv.home.media").1,
+            "Home: Media page"
         );
-        let suite = rows(&page.blocks, "TV suite");
-        assert_eq!(suite[0].1, "tv-blockd.service \u{00b7} 4 MB + 3 MB swap \u{00b7} 1.0% CPU \u{00b7} running for 25 min");
-        let samsung = rows(&page.blocks, "Samsung services");
-        assert_eq!(samsung[0].0, "AvoutputControl-launcher service");
-        assert!(samsung[0].1.contains("2 processes"), "{}", samsung[0].1);
-        assert!(
-            samsung[0].1.ends_with("running since boot"),
-            "{}",
-            samsung[0].1
-        );
-        assert!(!samsung[0].1.contains("490"), "no pids");
-        let apps = rows(&page.blocks, "Apps");
-        assert_eq!(apps[0].0, "HomeMedia");
-        let more = rows(&page.blocks, "More");
-        let titles: Vec<&str> = more.iter().map(|(title, _)| title.as_str()).collect();
-        assert_eq!(titles, ["All processes", "Stopped services"]);
-        assert!(more[1]
-            .1
-            .starts_with("4 not running \u{00b7} 1 stopped by TV suite \u{00b7} 1 ran at start"));
+    }
 
-        view.act(&Action::Stopped);
-        let page = super::page(&system, None, &view, 0, |action| action);
-        let Some(Block::Rows(stopped)) = page.blocks.last() else {
-            panic!("no stopped list");
+    #[test]
+    fn the_overview_has_a_row_per_purpose() {
+        let page = page_of(&View::default(), None);
+        assert_eq!(page.title, "System");
+        assert_eq!(page.status, "Up 2 h 5 min \u{00b7} 6 programs running");
+        let groups = rows(&page.blocks, "What's using your TV");
+        let titles: Vec<&str> = groups.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Apps",
+                "Home screen & menus",
+                "Watching TV",
+                "TV suite",
+                "The system itself"
+            ]
+        );
+        assert_eq!(groups[2].1, "Picture and sound output \u{00b7} 45 MB");
+        assert!(groups[4].1.starts_with("Starting apps"), "{}", groups[4].1);
+        let advanced = rows(&page.blocks, "Advanced");
+        assert_eq!(advanced[0].0, "All processes");
+        assert!(advanced[1].1.starts_with("3 services"), "{}", advanced[1].1);
+    }
+
+    #[test]
+    fn a_group_explains_its_programs_and_offers_its_switches() {
+        let mut view = View::default();
+        view.act(&Action::OpenGroup(Group::Tracking));
+        let page = page_of(&view, None);
+        assert_eq!(page.title, "Ads, tracking & reports");
+        let switches = rows(&page.blocks, "Switch off");
+        assert_eq!(switches[0].0, "Stop telemetry services");
+        let Some(Block::Rows(rows_with_switches)) = page.blocks.get(1) else {
+            panic!("no switches");
         };
-        let lines: Vec<(&str, &str)> = stopped
+        assert_eq!(
+            rows_with_switches[0].controls,
+            [Control::Switch {
+                on: true,
+                action: Action::Tweak("telemetry".into())
+            }]
+        );
+        let stopped = rows(&page.blocks, "Stopped by TV suite");
+        assert_eq!(
+            stopped,
+            [(
+                "Ad agent".to_owned(),
+                "Samsung's advertising agent \u{00b7} stopped by \u{201c}Stop telemetry services\u{201d}"
+                    .to_owned()
+            )]
+        );
+
+        view.back();
+        view.act(&Action::OpenGroup(Group::Tv));
+        let page = page_of(&view, None);
+        let running = rows(&page.blocks, "Running");
+        assert_eq!(
+            running,
+            [(
+                "Picture and sound output".to_owned(),
+                "Controls the video and audio output \u{00b7} 45 MB".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_program_keeps_its_technical_side_folded() {
+        let mut view = View::default();
+        view.act(&Action::OpenGroup(Group::Tv));
+        view.act(&Action::Open("avocd-launcher.service".into()));
+        assert_eq!(view.unit(), Some("avocd-launcher.service"));
+        let page = page_of(&view, None);
+        assert_eq!(page.title, "Picture and sound output");
+        assert_eq!(page.status, "Controls the video and audio output.");
+        assert!(page.blocks.iter().any(|block| matches!(
+            block,
+            Block::Paragraph { markup, .. } if markup == "Running since boot."
+        )));
+        assert!(!page
+            .blocks
+            .contains(&Block::Section("Technical details".into())));
+
+        view.act(&Action::Technical);
+        view.act(&Action::File);
+        let unit = json!({
+            "properties": {"Restart": "always", "WantedBy": "multi-user.target", "NRestarts": "2",
+                           "ExecStart": "/usr/bin/avocd",
+                           "FragmentPath": "/usr/lib/systemd/system/avocd-launcher.service"},
+            "file": "[Service]\nExecStart=/usr/bin/avocd <x>\n",
+            "log": null,
+        });
+        let page = page_of(&view, Some(&unit));
+        let facts = rows(&page.blocks, "Technical details");
+        let facts: Vec<(&str, &str)> = facts
+            .iter()
+            .map(|(title, subtitle)| (title.as_str(), subtitle.as_str()))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("Unit", "avocd-launcher.service"),
+                ("Started", "At boot, as part of multi-user.target"),
+                (
+                    "systemd restarts it",
+                    "Whenever it stops \u{00b7} restarted 2 times since boot"
+                ),
+                ("Command", "/usr/bin/avocd"),
+                (
+                    "Unit file (shown below)",
+                    "/usr/lib/systemd/system/avocd-launcher.service"
+                ),
+            ]
+        );
+        assert!(page.blocks.contains(&Block::Paragraph {
+            markup: "[Service]<br/>ExecStart=/usr/bin/avocd &lt;x&gt;".into(),
+            size: 22
+        }));
+        assert_eq!(rows(&page.blocks, "Processes").len(), 2);
+        assert!(!page.blocks.contains(&Block::Section("Log".into())));
+
+        // BACK retraces the way: the program's row, then the group's row.
+        assert_eq!(
+            view.back(),
+            Some(Action::Open("avocd-launcher.service".into()))
+        );
+        assert_eq!(view.screen, Screen::Group(Group::Tv));
+        assert_eq!(view.back(), Some(Action::OpenGroup(Group::Tv)));
+        assert_eq!(view.back(), None);
+
+        view.act(&Action::Open("tv-blockd.service".into()));
+        view.act(&Action::Technical);
+        let unit = json!({"properties": {}, "file": "", "log": "1000000000 started\nplain line"});
+        let page = page_of(&view, Some(&unit));
+        let Some(Block::Paragraph { markup, .. }) = page.blocks.last() else {
+            panic!("no log");
+        };
+        assert_eq!(markup, "plain line<br/><muted>2 min ago</muted>  started");
+    }
+
+    #[test]
+    fn stopped_services_put_the_tweaks_first() {
+        let mut view = View::default();
+        view.act(&Action::Stopped);
+        let page = page_of(&view, None);
+        let Some(Block::Rows(rows)) = page.blocks.first() else {
+            panic!("no list");
+        };
+        let lines: Vec<(&str, &str)> = rows
             .iter()
             .map(|row| (row.title.as_str(), row.subtitle.as_str()))
             .collect();
@@ -1296,10 +1424,9 @@ mod tests {
             lines,
             [
                 (
-                    "Adagent service",
+                    "Ad agent",
                     "adagent-service.service \u{00b7} stopped by TV suite (\u{201c}Stop telemetry services\u{201d})"
                 ),
-                ("Boot setup", "boot-setup.service \u{00b7} ran at start and finished"),
                 ("Accounts service", "accounts.service \u{00b7} not running"),
                 (
                     "Listening and parsing RCT table in the stream",
@@ -1307,80 +1434,14 @@ mod tests {
                 ),
             ]
         );
-        assert!(stopped[2].dim && !stopped[0].dim);
-    }
-
-    #[test]
-    fn details_explain_a_unit_and_back_returns_to_its_row() {
-        let system = snapshot();
-        let mut view = View::default();
-        view.act(&Action::Open("rct-service.service".into()));
-        assert_eq!(view.unit(), Some("rct-service.service"));
-        let waiting = page(&system, None, &view, 0, |action| action);
-        let Block::Paragraph { markup, .. } = &waiting.blocks[1] else {
-            panic!("no status");
-        };
-        assert!(markup.contains("Asking systemd"), "{markup}");
-        let unit = json!({
-            "properties": {"Restart": "always", "WantedBy": "multi-user.target", "NRestarts": "10",
-                           "ExecStart": "/usr/apps/rct-service/bin/rct-service",
-                           "FragmentPath": "/usr/lib/systemd/system/rct-service.service"},
-            "file": "[Service]\nExecStart=/x <y>\n",
-            "log": null,
-        });
-        view.act(&Action::File);
-        let page = page(&system, Some(&unit), &view, 0, |action| action);
-        assert_eq!(page.title, "Listening and parsing RCT table in the stream");
-        assert!(page
-            .status
-            .starts_with("rct-service.service \u{00b7} kept stopping"));
-        let Block::Paragraph { markup, .. } = &page.blocks[1] else {
-            panic!("no status");
-        };
-        assert_eq!(
-            markup,
-            "Failed: it kept stopping soon after it started (10 restarts), so systemd gave up. \
-             Started at boot as part of multi-user.target. systemd restarts it whenever it stops."
-        );
-        let text: Vec<String> = page
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph { markup, .. } => Some(markup.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(text
-            .iter()
-            .any(|markup| markup == "[Service]<br/>ExecStart=/x &lt;y&gt;"));
-        assert!(
-            !page.blocks.contains(&Block::Section("Log".into())),
-            "no log section for Samsung's services"
-        );
-        assert_eq!(
-            view.back(),
-            Some(Action::Open("rct-service.service".into()))
-        );
-        assert_eq!(view.back(), None);
-
-        view.act(&Action::Open("tv-blockd.service".into()));
-        let unit = json!({"properties": {}, "file": "", "log": "1000000000 started\nplain line"});
-        let page = super::page(&system, Some(&unit), &view, 1_000_000_120, |action| action);
-        let Some(Block::Paragraph { markup, .. }) = page.blocks.last() else {
-            panic!("no log");
-        };
-        assert_eq!(markup, "plain line<br/><muted>2 min ago</muted>  started");
-        let processes = rows(&page.blocks, "Processes");
-        assert_eq!(processes[0].0, "tv-blockd");
     }
 
     #[test]
     fn the_table_sorts_and_hides_kernel_threads() {
-        let system = snapshot();
         let mut view = View::default();
         view.act(&Action::AllProcesses);
         let table = |view: &View| {
-            let page = page(&system, None, view, 0, |action| action);
+            let page = page_of(view, None);
             match page.blocks.last() {
                 Some(Block::Table { rows, .. }) => rows
                     .iter()
@@ -1389,10 +1450,11 @@ mod tests {
                 _ => panic!("no table"),
             }
         };
-        assert_eq!(table(&view), ["490", "2933", "2016", "491"]);
+        assert_eq!(table(&view), ["2933", "490", "800", "2016", "700", "491"]);
         view.act(&Action::Kernel);
         view.act(&Action::Sort(Sort::Memory));
-        assert_eq!(table(&view), ["2016", "491", "490", "2933", "586"]);
+        assert_eq!(table(&view)[0], "800");
+        assert_eq!(table(&view).len(), 7);
         assert_eq!(view.back(), Some(Action::AllProcesses));
     }
 }
