@@ -1,7 +1,7 @@
 //! Parsers for the `/proc` and `app_launcher` text behind the manager's
 //! System tab.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// `/proc/stat`'s `cpu` line, then each `cpuN` line: ticks in all, idle
 /// (+ iowait) and system (+ irq, softirq).
@@ -29,6 +29,8 @@ pub struct Stat {
     /// utime + stime.
     pub ticks: u64,
     pub threads: u64,
+    /// Clock ticks after boot when it started.
+    pub started: u64,
 }
 
 /// `/proc/<pid>/stat`. The comm may hold spaces and parentheses, so it
@@ -38,8 +40,8 @@ pub fn process_stat(stat: &str) -> Option<Stat> {
     let close = stat.rfind(')')?;
     let comm = stat.get(open + 1..close)?.to_owned();
     let rest: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
-    // After the comm: state is field 3, ppid 4, utime 14, stime 15 and
-    // num_threads 20.
+    // After the comm: state is field 3, ppid 4, utime 14, stime 15,
+    // num_threads 20 and starttime 22.
     let field = |index: usize| rest.get(index)?.parse::<u64>().ok();
     Some(Stat {
         comm,
@@ -47,6 +49,7 @@ pub fn process_stat(stat: &str) -> Option<Stat> {
         ppid: rest.get(1)?.parse().ok()?,
         ticks: field(11)? + field(12)?,
         threads: field(17).unwrap_or(1),
+        started: field(19).unwrap_or(0),
     })
 }
 
@@ -188,6 +191,47 @@ pub fn buxton_privilege(text: &str) -> Option<&str> {
     rest.strip_suffix('\'')
 }
 
+/// A service unit name tv-blockd passes to systemctl: no options, globs or
+/// paths.
+pub fn unit_name_ok(name: &str) -> bool {
+    name.len() <= 256
+        && name.ends_with(".service")
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"@._:-\\".contains(&byte))
+}
+
+/// `systemctl show` output: one map per unit (they are separated by an
+/// empty line).
+pub fn show_properties(text: &str) -> Vec<BTreeMap<String, String>> {
+    text.split("\n\n")
+        .map(|unit| {
+            unit.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .filter(|unit| !unit.is_empty())
+        .collect()
+}
+
+/// The command line in `systemctl show`'s `ExecStart` value
+/// (`{ path=... ; argv[]=/usr/bin/avocd -x ; ignore_errors=no ; ... }`).
+pub fn exec_argv(exec_start: &str) -> Option<&str> {
+    let rest = exec_start.split_once("argv[]=")?.1;
+    Some(rest.split_once(" ; ").map_or(rest, |(argv, _)| argv).trim())
+}
+
+/// A package or app id that may go into a SQL string literal.
+pub fn app_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,7 +242,7 @@ mod tests {
             cpu_times("cpu  100 5 50 800 40 3 2 0 0 0\ncpu0 1 2 3 4\nintr 5\n"),
             vec![[1000, 840, 55], [10, 4, 3]]
         );
-        let stat = "1234 (Web Content (x)) S 77 2 3 4 5 6 7 8 9 10 70 30 0 0 20 0 9 0";
+        let stat = "1234 (Web Content (x)) S 77 2 3 4 5 6 7 8 9 10 70 30 0 0 20 0 9 0 4321 9";
         assert_eq!(
             process_stat(stat),
             Some(Stat {
@@ -206,7 +250,8 @@ mod tests {
                 state: 'S',
                 ppid: 77,
                 ticks: 100,
-                threads: 9
+                threads: 9,
+                started: 4321
             })
         );
         let status = "Name:\tacr\nVmRSS:\t   45000 kB\nVmSwap:\t  1200 kB\n";
@@ -236,6 +281,36 @@ mod tests {
             Some("http://tizen.org/privilege/internal/default/public")
         );
         assert_eq!(buxton_privilege("Error: no such key\n"), None);
+    }
+
+    #[test]
+    fn reads_systemctl_show() {
+        assert!(unit_name_ok("avocd-launcher.service"));
+        assert!(unit_name_ok("getty@tty1.service"));
+        for bad in [
+            "--all.service",
+            "a b.service",
+            "*.service",
+            "../x.service",
+            "x.socket",
+            "",
+        ] {
+            assert!(!unit_name_ok(bad), "{bad}");
+        }
+        let text = "Id=a.service\nResult=start-limit-hit\nNRestarts=10\n\nId=b.service\nDescription=B = b\n";
+        let units = show_properties(text);
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0]["NRestarts"], "10");
+        assert_eq!(units[1]["Description"], "B = b");
+        assert_eq!(
+            exec_argv(
+                "{ path=/usr/bin/avocd ; argv[]=/usr/bin/avocd -d 1 ; ignore_errors=no ; pid=0 }"
+            ),
+            Some("/usr/bin/avocd -d 1")
+        );
+        assert_eq!(exec_argv(""), None);
+        assert!(app_id_ok("com.samsung.tv.home-media_2"));
+        assert!(!app_id_ok("x'; DROP TABLE y"));
     }
 
     #[test]

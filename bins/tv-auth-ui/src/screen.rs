@@ -200,6 +200,12 @@ pub struct Screen<A> {
     in_rail: bool,
     focus: usize,
     scroll: Glide,
+    /// Down went past the last focusable part, so the page scrolls on its
+    /// own (to text below it) until Up brings the focus back into view.
+    free_scroll: bool,
+    /// The next page is another page of the same tab (a detail page, or
+    /// back from one): it starts like a new tab, fading in at the top.
+    fresh: bool,
     ring_box: [Glide; 4],
     ring_alpha: Glide,
     highlight_alpha: Glide,
@@ -313,6 +319,8 @@ impl<A: Clone + PartialEq> Screen<A> {
             in_rail: true,
             focus: 0,
             scroll: Glide::default(),
+            free_scroll: false,
+            fresh: false,
             ring_box: [Glide::default(); 4],
             ring_alpha: Glide::default(),
             highlight_alpha: Glide::default(),
@@ -369,7 +377,7 @@ impl<A: Clone + PartialEq> Screen<A> {
     /// the part with action `keep` if there is one. A new tab fades in from
     /// the top of the page; the same tab keeps its scroll position.
     pub fn set_page(&mut self, tab: usize, title: &str, blocks: &[Block<A>], keep: Option<&A>) {
-        let new_tab = tab != self.tab;
+        let new_tab = tab != self.tab || std::mem::take(&mut self.fresh);
         self.tab = tab;
         unsafe { kit::set_text_value(self.title.raw, title) };
         let layout = page::layout(blocks, self.view_width(), &*self);
@@ -412,6 +420,7 @@ impl<A: Clone + PartialEq> Screen<A> {
         self.layout = layout;
         if new_tab {
             self.presence = 0.0;
+            self.free_scroll = false;
             self.scroll.jump(0.0);
             self.pill_y.target = rail_item_y(tab) as f32;
         }
@@ -438,6 +447,11 @@ impl<A: Clone + PartialEq> Screen<A> {
             .focusables
             .get(self.focus)
             .map(|focusable| &focusable.action)
+    }
+
+    /// Makes the next [`Screen::set_page`] start like a new tab.
+    pub fn fresh_page(&mut self) {
+        self.fresh = true;
     }
 
     pub fn focus_rail(&mut self) {
@@ -495,12 +509,55 @@ impl<A: Clone + PartialEq> Screen<A> {
             "XF86Back" | "Escape" | "BackSpace" => return Event::Back { in_rail: false },
             _ => return Event::None,
         };
+        let step = ((self.view_height() - self.layout.pinned) / 2) as f32;
+        let max = (self.layout.height - self.view_height()).max(0) as f32;
+        if direction == Direction::Up && self.free_scroll {
+            let wanted = self
+                .layout
+                .focusables
+                .get(self.focus)
+                .map_or(0.0, |focusable| {
+                    self.scroll_for(focusable.rect, self.scroll.target as i32, true)
+                });
+            self.scroll.target = (self.scroll.target - step).max(wanted);
+            self.free_scroll = self.scroll.target > wanted;
+            return Event::None;
+        }
         match page::neighbor(&self.layout.focusables, self.focus, direction) {
-            Some(next) => self.focus = next,
+            Some(next) => {
+                self.focus = next;
+                self.free_scroll = false;
+            }
             None if direction == Direction::Left => self.in_rail = true,
+            None if direction == Direction::Down && self.scroll.target < max => {
+                self.free_scroll = true;
+                self.scroll.target = (self.scroll.target + step).min(max);
+            }
             None => {}
         }
         Event::None
+    }
+
+    /// The scroll position that shows `rect`, starting from `current`.
+    fn scroll_for(&self, rect: Rect, current: i32, keep_scroll: bool) -> f32 {
+        // Only what is below the pinned top scrolls, in the room under it.
+        let pinned = self.layout.pinned;
+        if rect.y >= pinned {
+            page::scroll_to(
+                Rect {
+                    y: rect.y - pinned,
+                    ..rect
+                },
+                current,
+                self.view_height() - pinned,
+                self.layout.height - pinned,
+                SCROLL_MARGIN.min(page::TABLE_ROW_H),
+            ) as f32
+        } else if pinned == 0 || !keep_scroll {
+            0.0
+        } else {
+            current as f32
+        }
     }
 
     /// Points the ring, highlight, scroll and rail at the current focus.
@@ -523,21 +580,8 @@ impl<A: Clone + PartialEq> Screen<A> {
         } else {
             0
         };
-        // Only what is below the pinned top scrolls, in the room under it.
-        let pinned = self.layout.pinned;
-        if rect.y >= pinned {
-            self.scroll.target = page::scroll_to(
-                Rect {
-                    y: rect.y - pinned,
-                    ..rect
-                },
-                current,
-                self.view_height() - pinned,
-                self.layout.height - pinned,
-                SCROLL_MARGIN.min(page::TABLE_ROW_H),
-            ) as f32;
-        } else if pinned == 0 || !keep_scroll {
-            self.scroll.target = 0.0;
+        if !self.free_scroll {
+            self.scroll.target = self.scroll_for(rect, current, keep_scroll);
         }
         let grown = if whole_row {
             rect
@@ -956,6 +1000,11 @@ impl<A: Clone + PartialEq> Screen<A> {
                         objects.push((bar(color), at(bar_x, bar_y, width, bar_h)));
                     }
                     objects.push((text, at(w - text_w, middle(22), text_w, 30)));
+                }
+                Part::Chevron => {
+                    let mark = label(FONT, 36, "\u{203a}", COLOR_MUTED, 255);
+                    let width = kit::advance(mark.raw);
+                    objects.push((mark, at(w - width, (h - 45) / 2, width, 46)));
                 }
                 Part::Cells {
                     cells,

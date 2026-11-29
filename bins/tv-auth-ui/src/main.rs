@@ -164,6 +164,8 @@ enum Job {
     Tweaks(Service, Option<String>, Result<Value, String>),
     /// tv-blockd's `system` snapshot.
     System(Result<Value, String>),
+    /// tv-blockd's `unit` details of a service.
+    Unit(String, Result<Value, String>),
     /// tv-authd's `access` view, with the message for a change it answers.
     Access(Option<String>, Result<Value, String>),
 }
@@ -232,6 +234,8 @@ struct Ui {
     system: Option<Value>,
     system_asked: Option<Instant>,
     system_view: SystemView,
+    /// tv-blockd's `unit` details of the service on screen.
+    unit: Option<(String, Value)>,
     /// tv-authd's `access` view: SSH, SDB and the keys.
     access: Option<Value>,
     exiting: bool,
@@ -267,6 +271,7 @@ impl Ui {
             system: None,
             system_asked: None,
             system_view: SystemView::default(),
+            unit: None,
             access: None,
             exiting: false,
             connected: false,
@@ -368,6 +373,11 @@ impl Ui {
             let jobs = self.jobs_tx.clone();
             // Tweaks shows what each option's processes use.
             let with_system = matches!(self.tab, Tab::System | Tab::Tweaks);
+            let unit = self
+                .system_view
+                .unit()
+                .filter(|_| self.tab == Tab::System)
+                .map(str::to_owned);
             spawn(move || {
                 let _ = jobs.send(Job::Access(
                     None,
@@ -383,6 +393,9 @@ impl Ui {
                             .map_err(|error| format!("tv-blockd sent bad JSON: {error}"))
                     });
                 let _ = jobs.send(Job::System(result));
+                if let Some(unit) = unit {
+                    let _ = jobs.send(Job::Unit(unit.clone(), unit_call(&unit)));
+                }
             });
         }
         // Events are still drained while paused: a finished install shows
@@ -543,6 +556,19 @@ impl Ui {
                 log_line(&error);
                 return false;
             }
+            Job::Unit(unit, Ok(details)) => {
+                // Only for the service still on screen.
+                if self.system_view.unit() != Some(unit.as_str()) {
+                    return false;
+                }
+                let changed = self.unit.as_ref().map(|(_, value)| value) != Some(&details);
+                self.unit = Some((unit, details));
+                return changed && self.tab == Tab::System;
+            }
+            Job::Unit(_, Err(error)) => {
+                log_line(&error);
+                return false;
+            }
             Job::Tweaks(_, _, Err(error)) => {
                 log_line(&error);
                 self.set_status(error);
@@ -669,18 +695,19 @@ impl Ui {
                 .as_ref()
                 .and_then(|screen| screen.focused().cloned())
         });
+        let mut status = self.status.clone();
         let (title, blocks) = match (self.tab, self.store.detail) {
             (Tab::Store, Some(group)) => ("Store".to_owned(), self.details_page(group)),
             (Tab::Store, None) => ("Store".to_owned(), self.store_page()),
             (Tab::Permissions, _) => ("Permissions".to_owned(), self.permissions_page()),
             (Tab::Tweaks, _) => ("Tweaks".to_owned(), self.tweaks_page()),
-            (Tab::System, _) => ("System".to_owned(), self.system_page()),
-        };
-        let status = match &self.system {
-            Some(system) if self.tab == Tab::System && self.status.is_empty() => {
-                system::summary(system)
+            (Tab::System, _) => {
+                let page = self.system_page();
+                if status.is_empty() {
+                    status = page.status;
+                }
+                (page.title, page.blocks)
             }
-            _ => self.status.clone(),
         };
         if let Some(screen) = self.screen.as_mut() {
             screen.set_status(&status);
@@ -1010,14 +1037,46 @@ impl Ui {
         blocks
     }
 
-    fn system_page(&mut self) -> Vec<Block<Action>> {
+    fn system_page(&mut self) -> system::Page<Action> {
+        let unit = self
+            .unit
+            .as_ref()
+            .filter(|(name, _)| self.system_view.unit() == Some(name.as_str()))
+            .map(|(_, details)| details);
         match &self.system {
-            Some(snapshot) => system::page(snapshot, &self.system_view, Action::System),
-            None => vec![Block::Paragraph {
-                markup: "<muted>Measuring...</muted>".into(),
-                size: 24,
-            }],
+            Some(snapshot) => system::page(
+                snapshot,
+                unit,
+                &self.system_view,
+                unix_now(),
+                Action::System,
+            ),
+            None => system::Page {
+                title: "System".into(),
+                status: String::new(),
+                blocks: vec![Block::Paragraph {
+                    markup: "<muted>Measuring...</muted>".into(),
+                    size: 24,
+                }],
+            },
         }
+    }
+
+    /// BACK on the System tab's detail pages and table: the overview, on
+    /// the row that opened them. Whether it was one of those.
+    fn system_back(&mut self) -> bool {
+        if self.tab != Tab::System {
+            return false;
+        }
+        let Some(row) = self.system_view.back() else {
+            return false;
+        };
+        self.pending_focus = Some(Action::System(row));
+        if let Some(screen) = self.screen.as_mut() {
+            screen.fresh_page();
+        }
+        self.render();
+        true
     }
 
     fn tweaks_page(&mut self) -> Vec<Block<Action>> {
@@ -1032,6 +1091,7 @@ impl Ui {
 
     fn switch_tab(&mut self, tab: Tab) {
         self.store.detail = None;
+        self.system_view.back();
         self.status.clear();
         self.tab = tab;
         match tab {
@@ -1060,8 +1120,16 @@ impl Ui {
                     self.switch_tab(tab);
                 }
             }
-            ScreenEvent::Back { in_rail: true } => self.exit_now(),
+            ScreenEvent::Back { in_rail: true } => {
+                // A detail page with nothing to focus leaves focus on the rail.
+                if !self.system_back() {
+                    self.exit_now();
+                }
+            }
             ScreenEvent::Back { in_rail: false } => {
+                if self.system_back() {
+                    return;
+                }
                 if self.tab == Tab::Store && self.store.detail.is_some() {
                     self.store.detail = None;
                     self.pending_focus = self.store.list_key.take().map(Action::Details);
@@ -1156,6 +1224,22 @@ impl Ui {
             Action::Tweak(key) => self.apply_tweak(&key),
             Action::System(action) => {
                 self.system_view.act(&action);
+                if matches!(
+                    action,
+                    system::Action::Open(_) | system::Action::AllProcesses
+                ) {
+                    if let Some(screen) = self.screen.as_mut() {
+                        screen.fresh_page();
+                    }
+                }
+                if let system::Action::Open(key) = &action {
+                    if key.ends_with(".service") {
+                        let (jobs, unit) = (self.jobs_tx.clone(), key.clone());
+                        spawn(move || {
+                            let _ = jobs.send(Job::Unit(unit.clone(), unit_call(&unit)));
+                        });
+                    }
+                }
                 if !matches!(action, system::Action::Process(_)) {
                     self.render();
                 }
@@ -1768,6 +1852,22 @@ fn access_call(mut request: Value) -> Result<Value, String> {
 }
 
 /// One-shot broker request on its own connection (blocks; worker threads).
+/// tv-blockd's `unit` details of `unit`.
+fn unit_call(unit: &str) -> Result<Value, String> {
+    let bytes = tv_proto::call(BLOCKD_SOCKET, &json!({"method": "unit", "unit": unit}))
+        .map_err(|error| format!("Could not reach tv-blockd: {error}"))?;
+    let response: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("tv-blockd sent bad JSON: {error}"))?;
+    if response["status"] == "ok" {
+        Ok(response["unit"].clone())
+    } else {
+        Err(format!(
+            "tv-blockd: {}",
+            response["error"].as_str().unwrap_or("failed")
+        ))
+    }
+}
+
 fn broker_call(request: Value) -> Result<Value, String> {
     let bytes =
         tv_proto::call(DEFAULT_SOCKET, &request).map_err(|error| format!("tv-authd: {error}"))?;

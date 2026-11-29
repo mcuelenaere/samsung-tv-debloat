@@ -155,25 +155,36 @@ Each switch or chip sends the daemon's whole edited config with `set`
 
 ### System
 
-An htop-style view (`src/system.rs`), refreshed every 3 s from tv-blockd's
-`system` request while the tab is open:
-- under the title: load, uptime, tasks and how many run, failed units,
-  storage and swap IO, NPU activity;
-- meters: one per core (user in blue, system in red), memory (used, then
-  buffers and cache), swap and the GPU (Mali `dvfs_usage`, averaged);
-- chips: **Processes** or **Groups**, the sort (CPU, memory, CPU time, PID,
-  name), and **Kernel threads** (processes, hidden by default) or **Stopped
-  units** (groups);
-- a table whose header stays in place while its rows scroll. **Processes**:
-  PID, state, CPU%, MEM%, RES, SWAP, TIME+, name (app id for apps) and owner.
-  **Groups**: one row per owner (systemd service, app, kernel threads, or
-  "other") with its processes summed and the unit's state and description;
-  OK opens or closes its processes. **Stopped units** adds the units with no
-  process, failed ones first in red.
+What runs on the TV, told by service and app rather than by process
+(`src/system.rs`), refreshed every 3 s from tv-blockd's `system` request
+while the tab is open:
+- under the title: uptime, how many services and apps run, how many need
+  attention, storage IO; meters for CPU (user and system), memory (used,
+  then cache), swap and the GPU (Mali `dvfs_usage`, averaged);
+- **Needs attention**: failed units, with why in words ("quit with error
+  code 1", "kept stopping soon after it started (10 restarts), so systemd
+  gave up"). Units a tweak stopped are not here;
+- **TV suite** (our `tv-*` daemons), **Samsung services** and **Apps**, each
+  with its title (the unit's description, or the app's label from the
+  package database), what it uses and how long it has run; the ten largest
+  in memory, then a row for the rest;
+- **More**: **All processes** (the htop-style table: per-core meters, sort
+  chips, every process with its owner), **Kernel threads**, **Other
+  processes** (launchpad, boot scripts), and **Stopped services**, which
+  opens the units that are not running: those a tweak stopped first (naming
+  the tweak), then those that ran at start and finished, then the rest.
 
-The selection follows its process or group when the rows re-sort. What each
-option's processes use is on the Tweaks switches, which poll the same request
-while that tab is open.
+OK on a service or app opens its page: what it uses, a status in sentences
+(running or why it failed, what starts it, whether systemd restarts it,
+masked), its processes, the command, the unit file (OK shows it) and the
+log. Only TV suite's daemons have one: Samsung's firmware runs without
+journald and sends its services' output to `/dev/null`. The page asks
+tv-blockd's `unit` when it opens and with every refresh. BACK returns to
+the row that opened it. Down past the last row keeps scrolling, so text
+below it (a unit file) can be read; Up scrolls back first.
+
+What each option's processes use is on the Tweaks switches, which poll the
+same request while that tab is open.
 
 ### Dock (`org.tvauth.home`)
 

@@ -346,6 +346,8 @@ fn run() -> io::Result<()> {
         [] => {}
         ["status"] => return client(json!({"method": "status"})),
         ["undo"] => return client(json!({"method": "undo"})),
+        ["system"] => return client(json!({"method": "system"})),
+        ["unit", unit] => return client(json!({"method": "unit", "unit": unit})),
         ["set", config] => {
             let config: Value = serde_json::from_str(config)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -357,6 +359,8 @@ fn run() -> io::Result<()> {
                  \x20      tv-blockd status     print config and last reconcile\n\
                  \x20      tv-blockd set JSON   replace the whole config\n\
                  \x20      tv-blockd undo       switch everything off and restore what it changed\n\
+                 \x20      tv-blockd system     print the System tab's snapshot\n\
+                 \x20      tv-blockd unit NAME  print one service's details\n\
                  config: {CONFIG}; control socket: {SOCKET}"
             );
             return Ok(());
@@ -483,6 +487,7 @@ impl Daemon {
         let response = match request["method"].as_str() {
             Some("status") => self.status(),
             Some("system") => self.system(),
+            Some("unit") => unit(request["unit"].as_str().unwrap_or_default()),
             Some("set") => match serde_json::from_value::<Config>(request["config"].clone()) {
                 Ok(config) => match config.validate() {
                     Ok(()) => {
@@ -1013,6 +1018,8 @@ struct Process {
     ppid: i32,
     ticks: u64,
     threads: u64,
+    /// Clock ticks after boot when it started.
+    started: u64,
     rss_kb: u64,
     swap_kb: u64,
     /// Its systemd service, from its cgroup.
@@ -1041,6 +1048,7 @@ fn processes() -> Vec<Process> {
                 ppid: stat.ppid,
                 ticks: stat.ticks,
                 threads: stat.threads,
+                started: stat.started,
                 rss_kb: sysinfo::kb(&status, "VmRSS"),
                 swap_kb: sysinfo::kb(&status, "VmSwap"),
                 service: sysinfo::cgroup_service(&cgroup).map(str::to_owned),
@@ -1249,6 +1257,13 @@ impl Daemon {
             })
             .collect();
         let owners = sysinfo::owners(&nodes);
+        // `/proc` counts in clock ticks: 250 a second on tv-living, not
+        // the usual 100.
+        // SAFETY: sysconf only reads a constant.
+        let hertz = match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
+            ticks if ticks > 0 => ticks as u64,
+            _ => 100,
+        };
         let list: Vec<Value> = processes
             .iter()
             .map(|process| {
@@ -1257,28 +1272,69 @@ impl Daemon {
                        "state": process.state.to_string(),
                        "threads": process.threads,
                        "cpu": (share(process) * 10.0).round() / 10.0,
-                       // Seconds of CPU since it started (USER_HZ is 100).
-                       "time": process.ticks as f64 / 100.0,
+                       // Seconds of CPU since it started.
+                       "time": process.ticks as f64 / hertz as f64,
+                       "started_s": process.started / hertz,
                        "rss_kb": process.rss_kb, "swap_kb": process.swap_kb,
                        "owner": owners.get(&process.pid)})
             })
             .collect();
-        let units: Vec<Value> = Command::new("/usr/bin/systemctl")
-            .args([
-                "list-units",
-                "--type=service",
-                "--all",
-                "--plain",
-                "--no-legend",
-                "--no-pager",
-            ])
-            .output()
-            .map(|output| sysinfo::units(&String::from_utf8_lossy(&output.stdout)))
-            .unwrap_or_default()
-            .into_iter()
+        let listed = sysinfo::units(&systemctl_output(&[
+            "list-units",
+            "--type=service",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--no-pager",
+        ]));
+        // Why the failed ones failed: one `systemctl show` for just those
+        // (all units at once takes seconds).
+        let failed: Vec<&str> = listed
+            .iter()
+            .filter(|(unit, active, ..)| active == "failed" && sysinfo::unit_name_ok(unit))
+            .map(|(unit, ..)| unit.as_str())
+            .collect();
+        let reasons: BTreeMap<String, BTreeMap<String, String>> = if failed.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut args = vec![
+                "show",
+                "-p",
+                "Id,Result,NRestarts,ExecMainStatus,ExecMainCode",
+                "--",
+            ];
+            args.extend(&failed);
+            sysinfo::show_properties(&systemctl_output(&args))
+                .into_iter()
+                .filter_map(|properties| Some((properties.get("Id")?.clone(), properties)))
+                .collect()
+        };
+        // The units an option that is on keeps stopped.
+        let stopped_by: BTreeMap<&str, &str> = SERVICES
+            .iter()
+            .filter(|services| self.config.service(services.key))
+            .flat_map(|services| services.units.iter().map(|unit| (*unit, services.key)))
+            .collect();
+        let units: Vec<Value> = listed
+            .iter()
             .map(|(unit, active, sub, description)| {
-                json!({"unit": unit, "active": active, "sub": sub, "description": description})
+                let reason = |key: &str| reasons.get(unit).and_then(|reason| reason.get(key));
+                json!({"unit": unit, "active": active, "sub": sub, "description": description,
+                       "stopped_by": stopped_by.get(unit.as_str()),
+                       "result": reason("Result"),
+                       "restarts": reason("NRestarts").and_then(|value| value.parse::<u64>().ok()),
+                       "exit_code": reason("ExecMainCode"),
+                       "exit_status": reason("ExecMainStatus")})
             })
+            .collect();
+        let apps: std::collections::BTreeSet<&str> = names
+            .values()
+            .copied()
+            .chain(
+                processes
+                    .iter()
+                    .filter_map(|process| process.package.as_deref()),
+            )
             .collect();
         let options: serde_json::Map<String, Value> = option_parts()
             .iter()
@@ -1313,6 +1369,7 @@ impl Daemon {
                 .map(|text| text.lines().filter(|line| line.starts_with("processor")).count())
                 .unwrap_or(0),
             "cpu": cores.first().map_or(0.0, |core| core.0),
+            "cpu_system": cores.first().map_or(0.0, |core| core.1),
             "cpus": cores.iter().skip(1)
                 .map(|(busy, system)| json!({"busy": busy, "system": system}))
                 .collect::<Vec<_>>(),
@@ -1340,11 +1397,103 @@ impl Daemon {
             "swap_out_kbs": rate(now.swap.1, before.swap.1, 4.0),
             "processes": list,
             "units": units,
+            "labels": app_labels(&apps),
             "options": options,
         });
         self.sampled = Some(now);
         json!({"status": "ok", "system": system})
     }
+}
+
+fn systemctl_output(args: &[&str]) -> String {
+    Command::new("/usr/bin/systemctl")
+        .args(args)
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The names apps show (`app_label`, no locale) by app id, read with the
+/// TV's sqlite3; ids that could break the query are left out.
+fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, String> {
+    let list: Vec<String> = apps
+        .iter()
+        .filter(|app| sysinfo::app_id_ok(app))
+        .map(|app| format!("'{app}'"))
+        .collect();
+    if list.is_empty() {
+        return BTreeMap::new();
+    }
+    let query = format!(
+        "SELECT app_id, app_label FROM package_app_localized_info \
+         WHERE app_locale = 'No Locale' AND app_id IN ({})",
+        list.join(",")
+    );
+    let Ok(output) = Command::new("/usr/bin/sqlite3")
+        .args(["-readonly", PKGMGR_DB, &query])
+        .output()
+    else {
+        return BTreeMap::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('|'))
+        .filter(|(_, label)| !label.trim().is_empty())
+        .map(|(app, label)| (app.to_owned(), label.trim().to_owned()))
+        .collect()
+}
+
+/// What the System tab shows of a unit, from `systemctl show`.
+const UNIT_PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,Result,\
+NRestarts,ExecMainStatus,ExecMainCode,Restart,ExecStart,FragmentPath,UnitFileState,WantedBy,\
+RequiredBy,TriggeredBy,Type";
+
+/// TV suite's daemons and their logs.
+const OWN_LOGS: &[(&str, &str)] = &[
+    ("tv-blockd.service", LOG),
+    ("tv-patchd.service", "/run/tv-suite/patchd.log"),
+    ("tv-authd.service", "/run/tv-auth/tv-authd.log"),
+];
+
+/// One service's details for the System tab: what `systemctl show` and
+/// `systemctl cat` say and, for TV suite's own daemons, the end of their
+/// log (Samsung's services log nowhere: journald is off and their output
+/// goes to /dev/null).
+fn unit(name: &str) -> Value {
+    if !sysinfo::unit_name_ok(name) {
+        return json!({"status": "error", "error": "not a service unit name"});
+    }
+    let mut properties = sysinfo::show_properties(&systemctl_output(&[
+        "show",
+        "-p",
+        UNIT_PROPERTIES,
+        "--",
+        name,
+    ]))
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    if let Some(argv) = properties
+        .get("ExecStart")
+        .and_then(|exec| sysinfo::exec_argv(exec))
+        .map(str::to_owned)
+    {
+        properties.insert("ExecStart".into(), argv);
+    }
+    let mut file = systemctl_output(&["cat", "--", name]);
+    if let Some((end, _)) = file.char_indices().nth(16 * 1024) {
+        file.truncate(end);
+    }
+    let log = OWN_LOGS
+        .iter()
+        .find(|(unit, _)| *unit == name)
+        .map(|(_, path)| {
+            let text = fs::read_to_string(path).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(30)..].join("\n")
+        });
+    json!({"status": "ok",
+           "unit": {"properties": properties, "file": file, "log": log}})
 }
 
 /// `app_disable` of each of `apps` that pkgmgr knows, read with the TV's

@@ -42,6 +42,10 @@ pub struct Row<A> {
     pub chips: Vec<Chip<A>>,
     /// Dimmed (chips of a switched-off row, inactive entries).
     pub dim: bool,
+    /// A row without controls that OK acts on: focusable as a whole.
+    pub open: Option<A>,
+    /// Draw a "›": OK opens something.
+    pub chevron: bool,
 }
 
 impl<A> Row<A> {
@@ -53,6 +57,25 @@ impl<A> Row<A> {
             controls: Vec::new(),
             chips: Vec::new(),
             dim: false,
+            open: None,
+            chevron: false,
+        }
+    }
+
+    /// A row that OK opens (`action`), with a "›".
+    pub fn link(title: impl Into<String>, subtitle: impl Into<String>, action: A) -> Self {
+        Self {
+            open: Some(action),
+            chevron: true,
+            ..Self::text(title, subtitle)
+        }
+    }
+
+    /// A row focus can rest on, for `action`, without a "›".
+    pub fn item(title: impl Into<String>, subtitle: impl Into<String>, action: A) -> Self {
+        Self {
+            open: Some(action),
+            ..Self::text(title, subtitle)
         }
     }
 }
@@ -221,6 +244,8 @@ pub enum Part {
         placeholder: String,
     },
     Meter(Meter),
+    /// The "›" of a row that opens.
+    Chevron,
     /// A table line; `header` for the column titles.
     Cells {
         cells: Vec<Cell>,
@@ -291,6 +316,7 @@ pub const CARD_ICON: i32 = 112;
 pub const HEADER_ICON: i32 = 176;
 pub const BLOCK_GAP: i32 = 12;
 pub const FIELD_W: i32 = 560;
+pub const CHEVRON_W: i32 = 24;
 pub const METER_H: i32 = 36;
 pub const METER_GAP: i32 = 24;
 pub const TABLE_ROW_H: i32 = 40;
@@ -682,6 +708,20 @@ fn layout_row<A: Clone>(
         right -= w + BUTTON_GAP;
     }
     focusables.reverse();
+    let link = row.open.as_ref().filter(|_| row.controls.is_empty());
+    if link.is_some() && row.chevron {
+        let rect = Rect {
+            x: right - CHEVRON_W,
+            y,
+            w: CHEVRON_W,
+            h: ROW_H,
+        };
+        out.parts.push(Placed {
+            part: Part::Chevron,
+            rect,
+        });
+        right -= CHEVRON_W + BUTTON_GAP;
+    }
     let text = Part::Text {
         title: row.title.clone(),
         subtitle: row.subtitle.clone(),
@@ -697,6 +737,18 @@ fn layout_row<A: Clone>(
             h: ROW_H - 28,
         },
     });
+    if let Some(action) = link {
+        out.focusables.push(Focusable {
+            rect: Rect {
+                x: 0,
+                y,
+                w: width,
+                h: ROW_H,
+            },
+            action: action.clone(),
+            whole_row: true,
+        });
+    }
     if switch_row {
         if let [Control::Switch { action, .. }] = row.controls.as_slice() {
             out.focusables.push(Focusable {
@@ -1077,6 +1129,30 @@ mod tests {
         assert_eq!(neighbor(f, 0, Direction::Down), Some(1));
         assert_eq!(neighbor(f, 1, Direction::Up), Some(0));
         assert_eq!(neighbor(f, 5, Direction::Down), Some(6));
+    }
+
+    #[test]
+    fn link_rows_focus_whole_and_plain_rows_do_not() {
+        let page = vec![Block::Rows(vec![
+            Row::link("tv-blockd", "4 MB", 7u32),
+            Row::text("Command", "/usr/bin/x"),
+            Row::link("avocd", "11 MB", 8),
+            Row::item("avocd", "pid 490", 9),
+        ])];
+        let layout = layout(&page, 1400, &Fixed);
+        let actions: Vec<u32> = layout.focusables.iter().map(|f| f.action).collect();
+        assert_eq!(actions, [7, 8, 9]);
+        assert!(layout
+            .focusables
+            .iter()
+            .all(|f| f.whole_row && f.rect.w == 1400));
+        let chevrons = layout
+            .parts
+            .iter()
+            .filter(|p| p.part == Part::Chevron)
+            .count();
+        assert_eq!(chevrons, 2);
+        assert_eq!(neighbor(&layout.focusables, 0, Direction::Down), Some(1));
     }
 
     #[test]

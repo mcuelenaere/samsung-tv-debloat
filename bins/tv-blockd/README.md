@@ -120,9 +120,11 @@ includes the `changes` record. `{"method":"system"}` answers the manager's
 System tab: CPU (overall and per core, busy and system shares), memory
 (free, buffers, cache as htop counts it), swap, GPU and IO rates since the
 previous call (or over half a second), uptime, every process (pid, parent,
-state, threads, CPU share, CPU time, RSS, swap) with its owner, the service
-units from `systemctl list-units --type=service --all`, and per option the
-processes it covers (its units' cgroups under
+state, threads, CPU share, CPU time, start time after boot, RSS, swap) with
+its owner, the running apps' labels from pkgmgr's database, the service units
+from `systemctl list-units --type=service --all` (with, for the failed ones,
+`Result`, restart count and exit from one `systemctl show`, and which option
+keeps a unit stopped), and per option the processes it covers (its units' cgroups under
 `/sys/fs/cgroup/systemd/system.slice`, its apps from `app_launcher -S`, its
 process names) with their memory and CPU. The GPU figure averages Mali's
 `dvfs_usage` (load over its last 20 ms, so one read is mostly 0), sampled
@@ -132,7 +134,16 @@ has no load counter, so its activity is the `triv2` interrupt rate from
 the innermost `.service` on its `name=systemd` cgroup line, else its app (id
 from `app_launcher -S`, or package from a `User::Pkg::` SMACK label), else
 its parent's owner; `other` is what reaches PID 1 without one (launchpad,
-the boot scripts). Apps have no unit: launchpad starts them in `init.scope`.
+the boot scripts). Apps have no unit: launchpad starts them in `init.scope`. Times
+from `/proc` are in clock ticks, `sysconf(_SC_CLK_TCK)`: 250 a second on
+tv-living. `{"method":"unit","unit":"<name>.service"}` answers one service's
+page: selected `systemctl show` properties (the command line taken out of
+`ExecStart`), `systemctl cat` (up to 16 KiB) and, for tv-blockd, tv-patchd
+and tv-authd, the last 30 lines of their log (Samsung's services keep none:
+journald is off and their output goes to `/dev/null`). The name must be a
+`.service` unit name without options or globs. `tv-blockd system` and
+`tv-blockd unit NAME` print both from a root shell inside the unit's
+namespace.
 SSH, SDB and SSH keys are tv-authd's (`access.*` in
 `bins/tv-authd/PROTOCOL.md`), so every change to who can reach the TV is
 in its audit log. Just before an option first stops
