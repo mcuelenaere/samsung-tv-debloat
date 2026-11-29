@@ -11,7 +11,10 @@ ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 OUTPUT="$SCRIPT_DIR/out"
 TPK="$OUTPUT/org.tvauth.ui-0.1.0.tpk"
 
-"$ROOT/toolchain/cross-build.sh" gnueabi build --locked --release -p tv-auth-ui
+# Release builds compile all gnueabi packages together, then reuse the artifacts.
+if [[ "${1:-}" != "--skip-build" ]]; then
+    "$ROOT/toolchain/cross-build.sh" gnueabi build --locked --release -p tv-auth-ui
+fi
 
 rm -rf "$OUTPUT/pkgroot"
 mkdir -p "$OUTPUT/pkgroot/bin" "$OUTPUT/pkgroot/shared/res"

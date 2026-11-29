@@ -25,8 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # dropbear and the musl --help smoke tests run armv7 containers.
+      # The musl --help smoke test and the dropbear build run armv7 containers.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -35,25 +37,37 @@ jobs:
             6.0.x
             3.1.x
 
-      # Static musl daemons/CLIs. Each build-armv7.sh installs into its out/.
-      - run: bins/tv-authd/build-armv7.sh
-      - run: bins/tv-auth-cli/build-armv7.sh
-      - name: Build tv-pkg (musl)
+      # Compile each ABI in one container, avoiding repeated image startup,
+      # Rust target installation and (for gnueabi) apt/stub setup.
+      - name: Build TV Rust binaries
         run: |
-          toolchain/cross-build.sh musl build --locked --release -p tv-pkg
+          toolchain/cross-build.sh musl build --locked --release \
+            -p tv-authd -p tvauth-cli -p tv-pkg
+          # No TV sysroot on the runner, so link against the committed stubs.
+          toolchain/cross-build.sh gnueabi build --locked --release \
+            -p tv-auth-ui -p tv-auth-popupd -p tv-blockd -p tv-patchd
+
+      - name: Package TV Rust binaries
+        run: |
           install -D -m0755 \
             target/cross-musl/armv7-unknown-linux-musleabihf/release/tv-pkg \
             bins/tv-pkg/out/tv-pkg
+          bins/tv-authd/build-armv7.sh --skip-build
+          bins/tv-auth-cli/build-armv7.sh --skip-build
+          bins/tv-auth-popupd/build-armv7.sh --skip-build
+          bins/tv-blockd/build-armv7.sh --skip-build
+          bins/tv-patchd/build-armv7.sh --skip-build
+          bins/tv-auth-ui/build-ui.sh --skip-build
 
-      # Soft-float gnueabi EFL/tv-tizen binaries. No TV sysroot on the runner,
-      # so cross-build.sh links against the committed stubs.
-      - run: bins/tv-auth-popupd/build-armv7.sh
-      - run: bins/tv-blockd/build-armv7.sh
-      - run: bins/tv-patchd/build-armv7.sh
-      - run: bins/tv-auth-ui/build-ui.sh
-
-      # Third-party static armv7 dropbear.
-      - run: third_party/dropbear/build-dropbear.sh
+      # Third-party static armv7 dropbear: ~5 min under QEMU. The script pins
+      # the version and tarball SHA256, so its hash is a sound cache key.
+      - id: dropbear-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/dropbear/out/dropbear
+          key: dropbear-${{ hashFiles('third_party/dropbear/build-dropbear.sh') }}
+      - if: steps.dropbear-cache.outputs.cache-hit != 'true'
+        run: third_party/dropbear/build-dropbear.sh
 
       # Managed FDET payloads: net6.0 (modern) and netcoreapp3.1 (legacy).
       - name: Build FDET payloads
