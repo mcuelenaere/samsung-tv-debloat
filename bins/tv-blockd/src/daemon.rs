@@ -151,17 +151,25 @@ const SERVICES: &[Services] = &[
             "screen-analysis-service-manager.service",
             // Starts the promotions app at boot (`app_launcher -s`).
             "org.tizen.dseal.service",
-            // Not data-service (DLF, `org.tizen.tv.logger`) nor tvs-ht
-            // (`com.samsung.ht.IControl`, which starts hitcomp): both names
-            // have an activation file, so with the unit masked every call
-            // waits out the 25 s D-Bus timeout, and libCLogger, which
-            // deviced, screend, the players and ~100 more link, logs
-            // through data-service.
+            // DLF (`org.tizen.tv.logger`, `org.tizen.tv.dataservice`): the
+            // event-log hub behind libCLogger, which deviced, screend, the
+            // players and ~100 more link, and tvs-ht
+            // (`com.samsung.ht.IControl`), Samsung's diagnostic dump
+            // service, which starts hitcomp. Their names are D-Bus
+            // activatable: systemd's generated `.busname` units hold them
+            // and queue calls for the service, so with only the service
+            // masked every call waits out the 25 s D-Bus timeout. With the
+            // `.busname` units stopped too, callers get ServiceUnknown in
+            // ~25 ms (tested on tv-living, 2026-11-30).
+            "data-service.service",
+            "org.tizen.tv.logger.busname",
+            "org.tizen.tv.dataservice.busname",
+            "tvs-ht.service",
+            "com.samsung.ht.IControl.busname",
         ],
         processes: &["EdgeScraper", "contents-ott-detector"],
         // Promotions (broadcast RCT links, streaming-trial offers) and the
-        // dlog recorder tvs-ht starts; amd restarts neither. tvs-ht may
-        // start hitcomp again when Samsung's dump policy asks.
+        // dlog recorder tvs-ht starts; amd restarts neither.
         apps: &["org.tizen.dseal", "com.samsung.hitcomp"],
         brakes: &["/tmp/eltlaunch.cond"],
     },
