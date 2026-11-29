@@ -153,18 +153,42 @@ Wrapper handoff test mode under label `_`, matching pre-systemd PID 1:
   masks there.**
 
 Not covered without a reboot:
-- the kernel `reboot(2)` actually succeeding from the hook's context;
 - the payload's live bind over `/usr/lib/systemd/systemd`;
 - running as real PID 1.
 
-The watchdog reboot test (one coordinated reboot with a stock cache) covers
-the first. The handoff boot covers the rest.
+The handoff boot covers both.
+
+#### Watchdog reboot acceptance (2026-11-29)
+
+Setup:
+- The cache was verified stock first.
+- `tv-early-init watchdog` ran with full capabilities, under label `System`,
+  from a `/run` bind alias.
+- `--real` pointed at a missing path, with a 2 s handoff deadline.
+- Evidence went to `/opt/tv-suite/var/rehearsal/wd-reboot.log`.
+
+Result:
+
+```
+watchdog_start
+handoff_last_exe Some("/usr/lib/systemd/systemd")
+RebootHandoffTimeout
+```
+
+- There is no `reboot_syscall_failed` line. The TV rebooted through
+  `reboot(2)` and SSH returned 21 s after launch with a new boot ID
+  (`8cfe9303…`).
+- The marker log did not grow, which confirms the stock boot.
+- Third timing sample: systemd at 1.23 s, AT-HUB 5.60–11.75 s.
+- **The watchdog is accepted for the handoff test.**
 
 Open for step 4:
-- Compare `systemctl --failed` on the next stock boot. This boot listed the
-  voice units and `adagent` (expected, from tv-blockd's changes) plus
-  `aov-service`, `rct-service`, `vdca-update` and `systemd-udev-trigger`.
-  There is no earlier list to compare against.
+- Failed units on the stock boot (`8cfe9303…`, at 188 s uptime) match the
+  marker boot's list taken at 1078 s, except `media-analytics-service`.
+  That unit was not failed at 48 s on the marker boot either, so it fails
+  late, not because of the hook. `aov-service`, `knox-browser`,
+  `rct-service`, `vdca-update` and `systemd-udev-trigger` all fail on stock
+  boots. The voice units and `adagent` come from tv-blockd's changes.
 
 ### 4. Fail-open wrapper
 
