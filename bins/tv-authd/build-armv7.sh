@@ -5,7 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
-"$ROOT/toolchain/cross-build.sh" musl build --locked --release -p tv-authd
+# Release builds compile all musl packages together, then reuse the artifacts.
+if [[ "${1:-}" != "--skip-build" ]]; then
+    "$ROOT/toolchain/cross-build.sh" musl build --locked --release -p tv-authd
+fi
 
 mkdir -p "$SCRIPT_DIR/out"
 install -m 0755 "$ROOT/target/cross-musl/armv7-unknown-linux-musleabihf/release/tv-authd" \
