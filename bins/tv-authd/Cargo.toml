@@ -9,7 +9,7 @@ base64 = "0.23"
 # Direct dependency only to select flate2's pure-Rust backend: zip's `deflate`
 # feature would also pull zopfli, which we avoid.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-getrandom = "0.2"
+getrandom = "0.4"
 lexopt = "0.3"
 libc.workspace = true
 roxmltree = "0.21"
