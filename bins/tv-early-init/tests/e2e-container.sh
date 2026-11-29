@@ -38,6 +38,7 @@ export COLLECT='
     readlink /run/systemd/system/dlogutil.service > $v/mask
     test -e /run/tv-suite/early-handoff && touch $v/handoff-marker
     cp /etc/hosts $v/etc-hosts-early
+    cp /run/tv-suite/early-init.trace $v/ 2>/dev/null
     # tv-blockd rewrites its file in place; the early bind must follow.
     printf "# managed by tv-blockd\n0.0.0.0 late.example\n" > /run/tv-suite/hosts 2>/dev/null &&
         cp /etc/hosts $v/etc-hosts-late
