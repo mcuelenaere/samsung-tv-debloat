@@ -84,7 +84,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src rust:1-bookworm \
 ```
 
 This cross-compiles a static stripped ARMv7 musl binary into `out/tv-authd`
-from a native (amd64/arm64) Rust 1.85 container, linking with `rust-lld`, then
+from a native (amd64/arm64) Rust 1.89 container, linking with `rust-lld`, then
 checks its `--help` output under ARM emulation. A full build takes about 8 s
 (the previous fully emulated build took about 100 s). With package-install M1
 through M4 on top of M4 and the review-fixes hardening the binary is 864,820

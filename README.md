@@ -29,7 +29,7 @@ crates/
 third_party/
   dropbear/         third-party Dropbear build recipe
 toolchain/
-  cross-build.sh    pinned Rust 1.85 cross-build container
+  cross-build.sh    pinned Rust 1.89 cross-build container
   sysroot/          TV shared-library fetch script and generated sysroot
 research/
   re/               reverse-engineering notes
@@ -90,7 +90,7 @@ user accepts the fingerprint prompt on the TV.
 
 ## TV builds
 
-TV builds run in pinned Rust 1.85 containers through `toolchain/cross-build.sh`:
+TV builds run in pinned Rust 1.89 containers through `toolchain/cross-build.sh`:
 
 ```sh
 toolchain/sysroot/fetch-tv-sysroot.sh   # TV_HOST=root@<tv>; needed for gnueabi
