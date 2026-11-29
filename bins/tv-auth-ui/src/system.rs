@@ -527,26 +527,6 @@ fn overview<A: Clone>(
     let units: &[Value] = system["units"].as_array().map_or(&[], Vec::as_slice);
     let mut blocks = vec![meters(system)];
 
-    let failed: Vec<Row<A>> = units
-        .iter()
-        .filter(|unit| unit["active"] == "failed" && unit["stopped_by"].is_null())
-        .map(|unit| {
-            let name = unit["unit"].as_str().unwrap_or("?");
-            let mut row = Row::link(
-                unit_title(name, unit["description"].as_str().unwrap_or("")),
-                format!("{name} \u{00b7} {}", idle_state(unit)),
-                wrap(Action::Open(name.into())),
-            );
-            row.dim = false;
-            row
-        })
-        .collect();
-    let needs_attention = failed.len();
-    if !failed.is_empty() {
-        blocks.push(Block::Section("Needs attention".into()));
-        blocks.push(Block::Rows(failed));
-    }
-
     let service_row = |owner: &Owner| {
         let unit = unit_entry(system, owner.key);
         let description = unit
@@ -621,7 +601,6 @@ fn overview<A: Clone>(
         .filter(|unit| {
             let name = unit["unit"].as_str().unwrap_or_default();
             !owners.iter().any(|owner| owner.key == name)
-                && !(unit["active"] == "failed" && unit["stopped_by"].is_null())
         })
         .collect();
     idle.sort_by_key(|unit| {
@@ -662,7 +641,6 @@ fn overview<A: Clone>(
         ),
         wrap(Action::AllProcesses),
     )];
-    more.extend(group("kernel", "Kernel threads", "Run by the Linux kernel"));
     more.extend(group(
         "other",
         "Other processes",
@@ -703,9 +681,6 @@ fn overview<A: Clone>(
         format!("Up {}", duration(uptime)),
         format!("{services} services and {app_count} apps running"),
     ];
-    if needs_attention > 0 {
-        status.push(format!("{needs_attention} need attention"));
-    }
     status.push(format!(
         "storage {:.0} KB/s read, {:.0} KB/s written",
         system["disk_read_kbs"].as_f64().unwrap_or(0.0),
@@ -943,9 +918,9 @@ fn detail<A: Clone>(
                 size: 22,
             });
         }
-        blocks.push(Block::Section("Log".into()));
-        let markup = match unit.map(|unit| &unit["log"]) {
-            Some(Value::String(log)) if !log.trim().is_empty() => log
+        // Only TV suite's daemons keep a log; Samsung's services log nowhere.
+        if let Some(log) = unit.and_then(|unit| unit["log"].as_str()) {
+            let markup = log
                 .lines()
                 .rev()
                 .map(|line| match line.split_once(' ') {
@@ -961,14 +936,17 @@ fn detail<A: Clone>(
                     _ => escape(line),
                 })
                 .collect::<Vec<_>>()
-                .join("<br/>"),
-            Some(Value::String(_)) => "<muted>Its log is empty.</muted>".into(),
-            Some(_) => "<muted>Samsung's firmware keeps no log for this service: journald is off \
-                        and its output goes to /dev/null.</muted>"
-                .into(),
-            None => "<muted>\u{2026}</muted>".into(),
-        };
-        blocks.push(Block::Paragraph { markup, size: 22 });
+                .join("<br/>");
+            blocks.push(Block::Section("Log".into()));
+            blocks.push(Block::Paragraph {
+                markup: if markup.is_empty() {
+                    "<muted>Empty so far.</muted>".into()
+                } else {
+                    markup
+                },
+                size: 22,
+            });
+        }
     }
     if owner.is_none() && !matches!(kind, Kind::Suite | Kind::Service) {
         blocks.push(Block::Paragraph {
@@ -1279,14 +1257,12 @@ mod tests {
             "{}",
             page.status
         );
-        assert!(page.status.contains("1 need attention"), "{}", page.status);
-        let attention = rows(&page.blocks, "Needs attention");
-        assert_eq!(attention.len(), 1, "a tweak's failed unit is not a problem");
-        assert_eq!(
-            attention[0].0,
-            "Listening and parsing RCT table in the stream"
+        assert!(
+            !page
+                .blocks
+                .contains(&Block::Section("Needs attention".into())),
+            "failed units are no alarm"
         );
-        assert!(attention[0].1.contains("systemd gave up"));
         let suite = rows(&page.blocks, "TV suite");
         assert_eq!(suite[0].1, "tv-blockd.service \u{00b7} 4 MB + 3 MB swap \u{00b7} 1.0% CPU \u{00b7} running for 25 min");
         let samsung = rows(&page.blocks, "Samsung services");
@@ -1302,13 +1278,10 @@ mod tests {
         assert_eq!(apps[0].0, "HomeMedia");
         let more = rows(&page.blocks, "More");
         let titles: Vec<&str> = more.iter().map(|(title, _)| title.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["All processes", "Kernel threads", "Stopped services"]
-        );
-        assert!(more[2]
+        assert_eq!(titles, ["All processes", "Stopped services"]);
+        assert!(more[1]
             .1
-            .starts_with("3 not running \u{00b7} 1 stopped by TV suite \u{00b7} 1 ran at start"));
+            .starts_with("4 not running \u{00b7} 1 stopped by TV suite \u{00b7} 1 ran at start"));
 
         view.act(&Action::Stopped);
         let page = super::page(&system, None, &view, 0, |action| action);
@@ -1328,6 +1301,10 @@ mod tests {
                 ),
                 ("Boot setup", "boot-setup.service \u{00b7} ran at start and finished"),
                 ("Accounts service", "accounts.service \u{00b7} not running"),
+                (
+                    "Listening and parsing RCT table in the stream",
+                    "rct-service.service \u{00b7} kept stopping soon after it started (10 restarts), so systemd gave up"
+                ),
             ]
         );
         assert!(stopped[2].dim && !stopped[0].dim);
@@ -1376,7 +1353,10 @@ mod tests {
         assert!(text
             .iter()
             .any(|markup| markup == "[Service]<br/>ExecStart=/x &lt;y&gt;"));
-        assert!(text.last().unwrap().contains("keeps no log"));
+        assert!(
+            !page.blocks.contains(&Block::Section("Log".into())),
+            "no log section for Samsung's services"
+        );
         assert_eq!(
             view.back(),
             Some(Action::Open("rct-service.service".into()))

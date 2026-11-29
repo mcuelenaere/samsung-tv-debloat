@@ -158,27 +158,26 @@ Each switch or chip sends the daemon's whole edited config with `set`
 What runs on the TV, told by service and app rather than by process
 (`src/system.rs`), refreshed every 3 s from tv-blockd's `system` request
 while the tab is open:
-- under the title: uptime, how many services and apps run, how many need
-  attention, storage IO; meters for CPU (user and system), memory (used,
+- under the title: uptime, how many services and apps run, storage IO;
+  meters for CPU (user and system), memory (used,
   then cache), swap and the GPU (Mali `dvfs_usage`, averaged);
-- **Needs attention**: failed units, with why in words ("quit with error
-  code 1", "kept stopping soon after it started (10 restarts), so systemd
-  gave up"). Units a tweak stopped are not here;
 - **TV suite** (our `tv-*` daemons), **Samsung services** and **Apps**, each
   with its title (the unit's description, or the app's label from the
   package database), what it uses and how long it has run; the ten largest
   in memory, then a row for the rest;
 - **More**: **All processes** (the htop-style table: per-core meters, sort
-  chips, every process with its owner), **Kernel threads**, **Other
-  processes** (launchpad, boot scripts), and **Stopped services**, which
-  opens the units that are not running: those a tweak stopped first (naming
-  the tweak), then those that ran at start and finished, then the rest.
+  chips, every process with its owner; kernel threads behind a chip),
+  **Other processes** (launchpad, boot scripts), and **Stopped services**,
+  which opens the units that are not running: those a tweak stopped first
+  (naming the tweak), then those that ran at start and finished, then the
+  rest, failed ones with why in words ("kept stopping soon after it started
+  (10 restarts), so systemd gave up").
 
 OK on a service or app opens its page: what it uses, a status in sentences
 (running or why it failed, what starts it, whether systemd restarts it,
-masked), its processes, the command, the unit file (OK shows it) and the
-log. Only TV suite's daemons have one: Samsung's firmware runs without
-journald and sends its services' output to `/dev/null`. The page asks
+masked), its processes, the command, the unit file (OK shows it) and, for
+TV suite's daemons, their log (Samsung's firmware runs without journald and
+sends its services' output to `/dev/null`, so theirs have none). The page asks
 tv-blockd's `unit` when it opens and with every refresh. BACK returns to
 the row that opened it. Down past the last row keeps scrolling, so text
 below it (a unit file) can be read; Up scrolls back first.
