@@ -7,8 +7,8 @@ Status: **Phase 1 offline steps 1–2 done (host + container tested); TV steps 3
 not started. No TV mutation or reboot is approved by this document.**
 
 Open before step 4: the marker run must show PID 1's pre-systemd SMACK label,
-whether the hook can stat `/proc/1/exe`, and stock boot timings for the
-watchdog deadlines.
+whether the hook can stat `/proc/1/exe`, and further stock boot timing samples
+(see "Measured stock boot timing").
 
 ## Goal and boundaries
 
@@ -63,6 +63,30 @@ a UEP-exempt `/run` alias. The watchdog:
 The exact deadlines come from measured stock boots with margin, not guesses.
 The watchdog itself is host-tested for timeout, cancellation, missing markers,
 and syscall failure. If the watchdog cannot be validated, no handoff test runs.
+
+#### Measured stock boot timing
+
+One read-only sample, cold boot of 2026-11-29 21:45 (boot ID `d782d8a4…`,
+no suspend: `CLOCK_MONOTONIC` matched `/proc/uptime`):
+
+| Event | Monotonic | Source |
+|---|---|---|
+| systemd starts as PID 1 | 1.20 s | `UserspaceTimestampMonotonic` |
+| `AT-HUB.service` starts (`parseinfo.sh`) | 5.89 s | `ExecMainStartTimestampMonotonic` |
+| `/run/at-hub-boot.log` last written | ≈12.05 s | mtime minus boot epoch |
+| `parseinfo.sh` exits | 12.06 s | `ExecMainExitTimestampMonotonic` |
+| systemd startup finished | 128.98 s | `FinishTimestampMonotonic` |
+
+The XKB hook runs inside the window before the 1.20 s exec, which includes
+`init.wrapper`'s 0.5 s sleep. The watchdog starts from the hook, so the
+expected waits are under 1 s to real PID 1 and about 5–12 s to the AT-HUB
+marker. The watchdog only checks that the marker exists, and the log's first
+line is stamped about 5 s after boot. The current defaults keep more than 10×
+margin: **15 s handoff, 180 s boot**. A too-short deadline turns a slow
+but healthy boot into a reboot. One-shot disarm makes that harmless, but it
+voids the test. Tighten only after more samples. The marker hook now logs
+`/proc/uptime`, so each test boot adds one. `systemd-analyze` is not
+installed and the journal is volatile, so earlier boots cannot be measured.
 
 ### 4. Fail-open wrapper
 
