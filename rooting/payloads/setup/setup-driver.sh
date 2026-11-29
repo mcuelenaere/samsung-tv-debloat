@@ -16,7 +16,6 @@ export PATH LC_ALL
 ROOT=
 RUN=
 PLAN=
-ADOPT=
 UNINSTALL=
 PURGE=
 while [ "$#" -gt 0 ]; do
@@ -24,7 +23,6 @@ while [ "$#" -gt 0 ]; do
         --root) ROOT=${2:?--root needs a value}; shift 2 ;;
         --run) RUN=${2:?--run needs a value}; shift 2 ;;
         --plan) PLAN=${2:?--plan needs a value}; shift 2 ;;
-        --adopt-existing) ADOPT=--adopt-existing; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --purge) PURGE=1; shift ;;
         *) echo "setup-driver: unknown argument $1" >&2; exit 2 ;;
@@ -291,7 +289,7 @@ ensure_trust
 # later updates use. The first package is Dropbear and tv-pkg support files.
 while read -r id path _ <&3; do
     [ -n "$id" ] || continue
-    tvpkg install "$ROOT/$path" $ADOPT || fail "tv-pkg install failed: $id"
+    tvpkg install "$ROOT/$path" || fail "tv-pkg install failed: $id"
     tvpkg status "$id" >/dev/null || fail "installed component unhealthy: $id"
     # The UI TPK is installed through tv-authd, so enroll trust as soon as the
     # daemon exists. Existing material is reused (ensure_trust only creates it

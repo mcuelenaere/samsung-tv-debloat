@@ -90,7 +90,7 @@ pub fn verify(package: &Path) -> Result<Outcome, Error> {
     Ok(outcome(&archive.manifest, &archive.digest, None))
 }
 
-pub fn install(ctx: &Context, package: &Path, adopt_existing: bool) -> Result<Outcome, Error> {
+pub fn install(ctx: &Context, package: &Path) -> Result<Outcome, Error> {
     let _lock = lock(ctx)?;
     native::recover(ctx)?;
     let mut archive = Archive::open(package)?;
@@ -111,13 +111,7 @@ pub fn install(ctx: &Context, package: &Path, adopt_existing: bool) -> Result<Ou
         }
     }
     let changed = match manifest.kind {
-        Kind::Native => native::install(
-            ctx,
-            &mut archive,
-            previous.as_ref(),
-            &others,
-            adopt_existing,
-        )?,
+        Kind::Native => native::install(ctx, &mut archive, previous.as_ref(), &others)?,
         Kind::Tpk | Kind::Wgt => tizen::install(ctx, &mut archive, previous.as_ref())?,
     };
     Ok(outcome(&manifest, &archive.digest, Some(changed)))

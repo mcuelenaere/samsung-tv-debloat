@@ -487,7 +487,7 @@ fn archive_validation() {
 fn fresh_install_writes_exact_metadata_and_state() {
     let env = Env::new();
     let package = native_package(&env, "v1.tvpkg", b"binary-v1");
-    let outcome = tv_pkg::install(&env.ctx(), &package, false).unwrap();
+    let outcome = tv_pkg::install(&env.ctx(), &package).unwrap();
     assert_eq!(outcome.changed, Some(true));
     assert_eq!(outcome.version, "0.1.0");
 
@@ -532,11 +532,11 @@ fn fresh_install_writes_exact_metadata_and_state() {
 fn identical_content_is_a_no_op_and_changed_content_reinstalls() {
     let env = Env::new();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
-    tv_pkg::install(&env.ctx(), &v1, false).unwrap();
+    tv_pkg::install(&env.ctx(), &v1).unwrap();
     env.runner.take_log();
 
     let before = snapshot(env.root());
-    let again = tv_pkg::install(&env.ctx(), &v1, false).unwrap();
+    let again = tv_pkg::install(&env.ctx(), &v1).unwrap();
     assert_eq!(again.changed, Some(false));
     assert_eq!(
         env.runner.take_log(),
@@ -546,7 +546,7 @@ fn identical_content_is_a_no_op_and_changed_content_reinstalls() {
 
     // Same version, different content: a development reinstall.
     let v1b = native_package(&env, "v1b.tvpkg", b"binary-v1-rebuilt");
-    let outcome = tv_pkg::install(&env.ctx(), &v1b, false).unwrap();
+    let outcome = tv_pkg::install(&env.ctx(), &v1b).unwrap();
     assert_eq!(outcome.changed, Some(true));
     assert_eq!(outcome.version, "0.1.0");
     assert_eq!(
@@ -569,13 +569,13 @@ fn identical_content_is_a_no_op_and_changed_content_reinstalls() {
 fn unhealthy_install_with_same_digest_is_repaired() {
     let env = Env::new();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
-    tv_pkg::install(&env.ctx(), &v1, false).unwrap();
+    tv_pkg::install(&env.ctx(), &v1).unwrap();
     fs::remove_file(env.path("/run/systemd/system/tv-blockd.service")).unwrap();
     env.runner.active.borrow_mut().clear();
     let (_, problems) = tv_pkg::status(&env.ctx(), "tv-blockd").unwrap();
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &v1, false).unwrap().changed,
+        tv_pkg::install(&env.ctx(), &v1).unwrap().changed,
         Some(true)
     );
     assert!(tv_pkg::status(&env.ctx(), "tv-blockd")
@@ -585,41 +585,37 @@ fn unhealthy_install_with_same_digest_is_repaired() {
 }
 
 #[test]
-fn unexpected_or_modified_destinations_need_explicit_adoption() {
+fn unexpected_or_modified_destinations_are_refused() {
     let env = Env::new();
     fs::create_dir_all(env.path("/opt/tv-suite/bin")).unwrap();
     fs::write(env.path("/opt/tv-suite/bin/tv-blockd"), b"hand-deployed").unwrap();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
     let before = snapshot(env.root());
-    let error = tv_pkg::install(&env.ctx(), &v1, false).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &v1).unwrap_err();
     assert_eq!(error.code, "conflict");
-    assert!(error.message.contains("--adopt-existing"));
+    assert!(error.message.contains("without tv-pkg ownership"));
     assert_eq!(snapshot(env.root()), before);
     assert!(env.runner.take_log().is_empty());
 
-    tv_pkg::install(&env.ctx(), &v1, true).unwrap();
-    assert_eq!(
-        fs::read(env.path("/opt/tv-suite/bin/tv-blockd")).unwrap(),
-        b"binary-v1"
-    );
-
-    // A later local edit is refused on update, then adoptable.
+    // A local edit to an owned file is refused on update.
+    let env = Env::new();
+    let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
+    tv_pkg::install(&env.ctx(), &v1).unwrap();
     fs::write(env.path("/opt/tv-suite/bin/tv-blockd"), b"edited").unwrap();
     let v2 = native_package(&env, "v2.tvpkg", b"binary-v2");
-    let error = tv_pkg::install(&env.ctx(), &v2, false).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &v2).unwrap_err();
     assert!(error.message.contains("modified"), "{}", error.message);
-    tv_pkg::install(&env.ctx(), &v2, true).unwrap();
     assert_eq!(
         fs::read(env.path("/opt/tv-suite/bin/tv-blockd")).unwrap(),
-        b"binary-v2"
+        b"edited"
     );
 
-    // A directory where a file belongs is never adopted.
+    // A directory where a file belongs is refused too.
     let env = Env::new();
     fs::create_dir_all(env.path("/opt/tv-suite/bin/tv-blockd")).unwrap();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &v1, true).unwrap_err().code,
+        tv_pkg::install(&env.ctx(), &v1).unwrap_err().code,
         "conflict"
     );
 }
@@ -627,12 +623,7 @@ fn unexpected_or_modified_destinations_need_explicit_adoption() {
 #[test]
 fn failure_before_mutation_leaves_the_live_tree_untouched() {
     let env = Env::new();
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v1.tvpkg", b"binary-v1"),
-        false,
-    )
-    .unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
     env.runner.take_log();
     let before = snapshot(env.root());
 
@@ -648,7 +639,7 @@ fn failure_before_mutation_leaves_the_live_tree_untouched() {
         ],
     );
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &bad, false).unwrap_err().code,
+        tv_pkg::install(&env.ctx(), &bad).unwrap_err().code,
         "invalid"
     );
     // Parent missing and undeclared.
@@ -663,9 +654,7 @@ fn failure_before_mutation_leaves_the_live_tree_untouched() {
         ],
     );
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &orphan, false)
-            .unwrap_err()
-            .code,
+        tv_pkg::install(&env.ctx(), &orphan).unwrap_err().code,
         "conflict"
     );
 
@@ -676,12 +665,7 @@ fn failure_before_mutation_leaves_the_live_tree_untouched() {
 #[test]
 fn failure_after_mutation_restores_files_and_units() {
     let env = Env::new();
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v1.tvpkg", b"binary-v1"),
-        false,
-    )
-    .unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
     let before = snapshot(env.root());
     let digest = tv_pkg::list(&env.ctx()).unwrap()[0].digest.clone();
     env.runner.take_log();
@@ -705,7 +689,7 @@ fn failure_after_mutation_restores_files_and_units() {
         ],
     );
     *env.runner.fail.borrow_mut() = Some("systemctl start tv-blockd.service".into());
-    let error = tv_pkg::install(&env.ctx(), &v2, false).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &v2).unwrap_err();
     assert_eq!(error.code, "failed");
     assert!(
         !error.message.contains("rollback incomplete"),
@@ -747,8 +731,7 @@ fn failed_post_install_check_rolls_back() {
         ..env.ctx()
     };
     let before = snapshot(env.root());
-    let error =
-        tv_pkg::install(&ctx, &native_package(&env, "v1.tvpkg", b"binary-v1"), false).unwrap_err();
+    let error = tv_pkg::install(&ctx, &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap_err();
     assert!(
         error.message.contains("stopped right after starting"),
         "{}",
@@ -790,7 +773,7 @@ fn a_unit_that_dies_while_settling_fails_the_install() {
         settle: std::time::Duration::from_millis(50),
         ..env.ctx()
     };
-    let error = tv_pkg::install(&ctx, &native_package(&env, "v1.tvpkg", b"v1"), false).unwrap_err();
+    let error = tv_pkg::install(&ctx, &native_package(&env, "v1.tvpkg", b"v1")).unwrap_err();
     assert!(
         error.message.contains("stopped right after starting"),
         "{}",
@@ -820,12 +803,7 @@ fn txn_dirs(env: &Env) -> Vec<String> {
 #[test]
 fn an_interrupted_install_is_rolled_back_by_the_next_run() {
     let env = Env::new();
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v1.tvpkg", b"binary-v1"),
-        false,
-    )
-    .unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
     let before = snapshot(env.root());
 
     // v2 adds a directory and a file; the process "dies" while starting.
@@ -852,9 +830,8 @@ fn an_interrupted_install_is_rolled_back_by_the_next_run() {
         runner: &crashing,
         ..env.ctx()
     };
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tv_pkg::install(&ctx, &v2, false)
-    }));
+    let crashed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tv_pkg::install(&ctx, &v2)));
     assert!(crashed.is_err());
     assert_eq!(
         fs::read(env.path("/opt/tv-suite/bin/tv-blockd")).unwrap(),
@@ -871,7 +848,7 @@ fn an_interrupted_install_is_rolled_back_by_the_next_run() {
     env.runner.take_log();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &v1, false).unwrap().changed,
+        tv_pkg::install(&env.ctx(), &v1).unwrap().changed,
         Some(false)
     );
     assert_eq!(snapshot(env.root()), before);
@@ -886,7 +863,7 @@ fn an_interrupted_install_is_rolled_back_by_the_next_run() {
 #[test]
 fn leftover_transactions_without_pending_work_are_deleted() {
     let env = Env::new();
-    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1"), false).unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1")).unwrap();
     let state = &tv_pkg::list(&env.ctx()).unwrap()[0];
     let var = env.path("/opt/tv-suite/var/tv-pkg");
 
@@ -900,7 +877,7 @@ fn leftover_transactions_without_pending_work_are_deleted() {
                          "undo": [{"Remove": binary}]});
     fs::write(var.join("txn-2/journal.json"), journal.to_string()).unwrap();
 
-    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1"), false).unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1")).unwrap();
     assert!(txn_dirs(&env).is_empty());
     assert!(binary.exists());
 
@@ -917,8 +894,7 @@ fn symlinked_parents_are_rejected_and_links_are_relative() {
     let env = Env::new();
     fs::create_dir_all(env.path("/opt/tv-auth/real")).unwrap();
     symlink(env.path("/opt/tv-auth/real"), env.path("/opt/tv-suite/bin")).unwrap();
-    let error =
-        tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"x"), false).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"x")).unwrap_err();
     assert_eq!(error.code, "conflict");
     assert!(fs::read_dir(env.path("/opt/tv-auth/real"))
         .unwrap()
@@ -939,7 +915,7 @@ fn symlinked_parents_are_rejected_and_links_are_relative() {
         &manifest,
         &[("payload/dropbear", dropbear)],
     );
-    tv_pkg::install(&env.ctx(), &package, false).unwrap();
+    tv_pkg::install(&env.ctx(), &package).unwrap();
     let link = env.path("/opt/tv-sshd/bin/dropbearkey");
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("dropbear"));
     assert_eq!(fs::read(&link).unwrap(), dropbear);
@@ -972,18 +948,8 @@ fn unlisted_files_survive_install_update_and_removal() {
         fs::create_dir_all(env.path(path).parent().unwrap()).unwrap();
         fs::write(env.path(path), path).unwrap();
     }
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v1.tvpkg", b"binary-v1"),
-        false,
-    )
-    .unwrap();
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v2.tvpkg", b"binary-v2"),
-        false,
-    )
-    .unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v2.tvpkg", b"binary-v2")).unwrap();
     tv_pkg::remove(&env.ctx(), "tv-blockd").unwrap();
     for path in keep {
         assert_eq!(fs::read_to_string(env.path(path)).unwrap(), path);
@@ -1011,7 +977,7 @@ fn update_removes_files_dropped_from_the_manifest() {
             ("payload/helper", b"helper"),
         ],
     );
-    tv_pkg::install(&env.ctx(), &v1, false).unwrap();
+    tv_pkg::install(&env.ctx(), &v1).unwrap();
     assert!(env.path("/opt/tv-suite/bin/helper").exists());
 
     // v2 also drops the unit.
@@ -1019,7 +985,7 @@ fn update_removes_files_dropped_from_the_manifest() {
     manifest.as_object_mut().unwrap().remove("units");
     let v2 = env.package("v2.tvpkg", &manifest, &[("payload/tv-blockd", b"v2")]);
     env.runner.take_log();
-    tv_pkg::install(&env.ctx(), &v2, false).unwrap();
+    tv_pkg::install(&env.ctx(), &v2).unwrap();
     assert!(!env.path("/opt/tv-suite/bin/helper").exists());
     assert!(!env.path("/opt/tv-units/tv-blockd.service").exists());
     assert!(!env.path("/run/systemd/system/tv-blockd.service").exists());
@@ -1036,12 +1002,12 @@ fn update_removes_files_dropped_from_the_manifest() {
 #[test]
 fn another_components_files_are_never_claimed() {
     let env = Env::new();
-    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1"), false).unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1")).unwrap();
     let mut manifest = native(b"v1");
     manifest["id"] = json!("tv-blockd-fork");
     manifest["units"] = json!([]);
     let fork = env.package("fork.tvpkg", &manifest, &[("payload/tv-blockd", b"v1")]);
-    let error = tv_pkg::install(&env.ctx(), &fork, true).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &fork).unwrap_err();
     assert!(
         error.message.contains("owned by tv-blockd"),
         "{}",
@@ -1052,12 +1018,7 @@ fn another_components_files_are_never_claimed() {
 #[test]
 fn removal_runs_only_declared_operations() {
     let env = Env::new();
-    tv_pkg::install(
-        &env.ctx(),
-        &native_package(&env, "v1.tvpkg", b"binary-v1"),
-        false,
-    )
-    .unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
     env.runner.take_log();
 
     // A modified owned file blocks removal before anything runs.
@@ -1117,7 +1078,7 @@ fn tpk_package(env: &Env, name: &str, kind: &str, inner: &[u8]) -> PathBuf {
 fn tpk_install_and_remove_go_through_the_broker() {
     let env = Env::new();
     let package = tpk_package(&env, "ui.tvpkg", "tpk", b"tpk-bytes");
-    let outcome = tv_pkg::install(&env.ctx(), &package, false).unwrap();
+    let outcome = tv_pkg::install(&env.ctx(), &package).unwrap();
     assert_eq!(outcome.changed, Some(true));
 
     let requests = env.broker.requests.borrow().clone();
@@ -1139,9 +1100,7 @@ fn tpk_install_and_remove_go_through_the_broker() {
 
     // Identical content and installed: unchanged, with only a pkg.list check.
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &package, false)
-            .unwrap()
-            .changed,
+        tv_pkg::install(&env.ctx(), &package).unwrap().changed,
         Some(false)
     );
     assert_eq!(
@@ -1166,7 +1125,7 @@ fn wgt_reinstalls_when_the_broker_lost_the_package_and_failures_keep_no_state() 
     let env = Env::new();
     let package = tpk_package(&env, "ui.tvpkg", "wgt", b"wgt-bytes");
     env.broker.fail_install.set(true);
-    let error = tv_pkg::install(&env.ctx(), &package, false).unwrap_err();
+    let error = tv_pkg::install(&env.ctx(), &package).unwrap_err();
     assert!(error.message.contains("install_failed") && error.message.contains("pkgcmd said no"));
     assert!(
         tv_pkg::list(&env.ctx()).unwrap().is_empty(),
@@ -1175,16 +1134,14 @@ fn wgt_reinstalls_when_the_broker_lost_the_package_and_failures_keep_no_state() 
     assert_eq!(fs::read_dir(env.path("/tmp")).unwrap().count(), 0);
 
     env.broker.fail_install.set(false);
-    tv_pkg::install(&env.ctx(), &package, false).unwrap();
+    tv_pkg::install(&env.ctx(), &package).unwrap();
     assert_eq!(
         env.broker.requests.borrow().last().unwrap()["pkg_type"],
         "wgt"
     );
     env.broker.installed.borrow_mut().clear();
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &package, false)
-            .unwrap()
-            .changed,
+        tv_pkg::install(&env.ctx(), &package).unwrap().changed,
         Some(true)
     );
 
@@ -1197,18 +1154,9 @@ fn wgt_reinstalls_when_the_broker_lost_the_package_and_failures_keep_no_state() 
 #[test]
 fn kind_changes_are_refused() {
     let env = Env::new();
-    tv_pkg::install(
-        &env.ctx(),
-        &tpk_package(&env, "a.tvpkg", "tpk", b"a"),
-        false,
-    )
-    .unwrap();
-    let error = tv_pkg::install(
-        &env.ctx(),
-        &tpk_package(&env, "b.tvpkg", "wgt", b"b"),
-        false,
-    )
-    .unwrap_err();
+    tv_pkg::install(&env.ctx(), &tpk_package(&env, "a.tvpkg", "tpk", b"a")).unwrap();
+    let error =
+        tv_pkg::install(&env.ctx(), &tpk_package(&env, "b.tvpkg", "wgt", b"b")).unwrap_err();
     assert_eq!(error.code, "conflict");
 }
 
@@ -1217,7 +1165,7 @@ fn kind_changes_are_refused() {
 #[test]
 fn malformed_state_fails_closed() {
     let env = Env::new();
-    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1"), false).unwrap();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"v1")).unwrap();
     let state = env.path("/opt/tv-suite/var/tv-pkg/components/tv-blockd.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     value["manifest"]["files"][0]["destination"] = json!("/etc/shadow");
@@ -1226,7 +1174,7 @@ fn malformed_state_fails_closed() {
         tv_pkg::list(&env.ctx()).unwrap_err(),
         tv_pkg::status(&env.ctx(), "tv-blockd").unwrap_err(),
         tv_pkg::remove(&env.ctx(), "tv-blockd").unwrap_err(),
-        tv_pkg::install(&env.ctx(), &native_package(&env, "v2.tvpkg", b"v2"), false).unwrap_err(),
+        tv_pkg::install(&env.ctx(), &native_package(&env, "v2.tvpkg", b"v2")).unwrap_err(),
     ] {
         assert!(error.message.contains("malformed"), "{}", error.message);
     }
@@ -1252,9 +1200,7 @@ fn concurrent_installation_reports_busy() {
     );
     let package = native_package(&env, "v1.tvpkg", b"v1");
     assert_eq!(
-        tv_pkg::install(&env.ctx(), &package, false)
-            .unwrap_err()
-            .code,
+        tv_pkg::install(&env.ctx(), &package).unwrap_err().code,
         "busy"
     );
     assert_eq!(
@@ -1264,5 +1210,5 @@ fn concurrent_installation_reports_busy() {
     // Read-only commands do not take the lock.
     assert!(tv_pkg::list(&env.ctx()).unwrap().is_empty());
     drop(held);
-    tv_pkg::install(&env.ctx(), &package, false).unwrap();
+    tv_pkg::install(&env.ctx(), &package).unwrap();
 }

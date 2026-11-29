@@ -16,7 +16,7 @@ usage: tv package [user@]<tv> <command> [arguments...]
 
   list [--json]
   status <component-id> [--json]
-  install <local.tvpkg> [--adopt-existing] [--json]
+  install <local.tvpkg> [--json]
   verify <local.tvpkg> [--json]
   remove <component-id> [--json]
 

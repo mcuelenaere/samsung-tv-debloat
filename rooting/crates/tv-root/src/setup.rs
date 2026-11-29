@@ -26,7 +26,6 @@ pub struct SetupOptions {
     /// Optional initial SSH public key installed as setup input.
     pub key: Option<PathBuf>,
     pub lock_dir: Option<PathBuf>,
-    pub adopt_existing: bool,
     pub timeout: Duration,
     /// Remove the suite instead of installing it.
     pub uninstall: bool,
@@ -43,7 +42,6 @@ impl SetupOptions {
             bundle_root: bundle_root.into(),
             key: None,
             lock_dir: None,
-            adopt_existing: false,
             timeout: Duration::from_secs(180),
             uninstall: false,
             purge: false,
@@ -214,9 +212,6 @@ fn stage_and_execute<T: Transport>(
         inject::shell_quote(run_dir),
         inject::shell_quote(staging)
     );
-    if options.adopt_existing {
-        command.push_str(" --adopt-existing");
-    }
     if options.uninstall {
         command.push_str(" --uninstall");
     }

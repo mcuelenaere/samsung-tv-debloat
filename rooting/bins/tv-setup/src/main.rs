@@ -13,7 +13,6 @@ usage: tv-setup [options] <tv>
 
   --bundle <dir>       verified setup bundle (default: $TV_SETUP_BUNDLE or ./tv-setup-bundle)
   --key <file>         initial SSH public key to install as setup input
-  --adopt-existing     one-time migration aid passed to tv-pkg
   --uninstall          remove every component, the boot units and the hook
   --purge              with --uninstall: also delete settings, SSH keys and
                        host key, root grants and the on-TV signing CA
@@ -39,7 +38,6 @@ fn run() -> Result<(), String> {
     let mut transport = SdbTransport::new(&args.target, args.options);
     let mut options = SetupOptions::new(&args.bundle);
     options.key = args.key;
-    options.adopt_existing = args.adopt_existing;
     options.timeout = args.timeout;
     options.uninstall = args.uninstall;
     options.purge = args.purge;
@@ -72,7 +70,6 @@ struct Args {
     target: String,
     bundle: PathBuf,
     key: Option<PathBuf>,
-    adopt_existing: bool,
     uninstall: bool,
     purge: bool,
     original_hook: Option<PathBuf>,
@@ -87,7 +84,6 @@ fn parse() -> Result<Args, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("tv-setup-bundle"));
     let mut key = None;
-    let mut adopt_existing = false;
     let mut uninstall = false;
     let mut purge = false;
     let mut original_hook = None;
@@ -101,7 +97,6 @@ fn parse() -> Result<Args, String> {
             }
             "--bundle" => bundle = PathBuf::from(args.next().ok_or("--bundle needs a value")?),
             "--key" => key = Some(PathBuf::from(args.next().ok_or("--key needs a value")?)),
-            "--adopt-existing" => adopt_existing = true,
             "--uninstall" => uninstall = true,
             "--purge" => purge = true,
             "--original-hook" => {
@@ -137,7 +132,6 @@ fn parse() -> Result<Args, String> {
         target: target.ok_or("missing <tv>")?,
         bundle,
         key,
-        adopt_existing,
         uninstall,
         purge,
         original_hook,

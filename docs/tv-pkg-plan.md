@@ -130,7 +130,7 @@ and sends the existing `pkg.install` or `pkg.uninstall` request through
 
 ```text
 tv-pkg verify <package.tvpkg> [--json]
-tv-pkg install <package.tvpkg> [--adopt-existing] [--json]
+tv-pkg install <package.tvpkg> [--json]
 tv-pkg list [--json]
 tv-pkg status <component-id> [--json]
 tv-pkg remove <component-id> [--json]
@@ -139,9 +139,6 @@ tv-pkg remove <component-id> [--json]
 - `verify` parses and validates without changing the device.
 - `install` handles fresh installs, content updates and identical-content
   no-ops.
-- `--adopt-existing` is a one-time migration aid for files that already exist
-  but have no recorded `tv-pkg` ownership. It is never implied by ordinary
-  installation.
 - `list` reads local state only.
 - `status` reports the recorded content digest and current owned-file/unit
   health.
@@ -179,8 +176,7 @@ files are never component-owned merely because they share a directory.
 4. Hash every payload file before stopping anything. If the recorded digest is
    unchanged and all owned files and units are healthy, return `unchanged`.
 5. Compare existing destinations with the previous state. Missing files on a
-   fresh install are fine; unexpected or modified files fail closed unless the
-   operator supplied `--adopt-existing`.
+   fresh install are fine; unexpected or modified files fail closed.
 6. Create a private transaction directory on `/opt`, stage verified files there,
    and apply final ownership, modes and labels.
 7. Stop only the declared units that are running. Rename replaced files into a
@@ -251,7 +247,7 @@ Host tests use temporary destination roots and fake systemd/broker adapters:
 - manifest and ZIP validation, including traversal and expansion limits;
 - fresh native installation and exact metadata;
 - identical-content no-op and same-version changed-content reinstall;
-- unexpected/modified destination refusal and explicit adoption;
+- unexpected/modified destination refusal;
 - failure before mutation leaves the live tree untouched;
 - injected failure after mutation restores files and units;
 - symlink-parent rejection and relative-link validation;

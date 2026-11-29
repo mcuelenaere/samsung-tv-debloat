@@ -1,6 +1,6 @@
 //! ```text
 //! tv-pkg verify <package.tvpkg> [--json]
-//! tv-pkg install <package.tvpkg> [--adopt-existing] [--json]
+//! tv-pkg install <package.tvpkg> [--json]
 //! tv-pkg list [--json]
 //! tv-pkg status <component-id> [--json]
 //! tv-pkg remove <component-id> [--json]
@@ -14,19 +14,17 @@ use tv_pkg::tizen::SocketBroker;
 use tv_pkg::{Context, Error, Outcome};
 
 const USAGE: &str = "usage: tv-pkg verify <package.tvpkg> [--json]
-       tv-pkg install <package.tvpkg> [--adopt-existing] [--json]
+       tv-pkg install <package.tvpkg> [--json]
        tv-pkg list [--json]
        tv-pkg status <component-id> [--json]
        tv-pkg remove <component-id> [--json]";
 
 fn main() -> ExitCode {
     let mut json = false;
-    let mut adopt = false;
     let mut positional = Vec::new();
     for argument in std::env::args().skip(1) {
         match argument.as_str() {
             "--json" => json = true,
-            "--adopt-existing" => adopt = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -36,9 +34,6 @@ fn main() -> ExitCode {
         }
     }
     let positional: Vec<&str> = positional.iter().map(String::as_str).collect();
-    if adopt && positional.first() != Some(&"install") {
-        return usage("--adopt-existing only applies to install");
-    }
 
     let runner = ProcessRunner;
     let broker = SocketBroker(PathBuf::from(tv_proto::DEFAULT_SOCKET));
@@ -52,7 +47,7 @@ fn main() -> ExitCode {
 
     let result: Result<Map<String, Value>, Error> = match positional[..] {
         ["verify", package] => tv_pkg::verify(Path::new(package)).map(outcome),
-        ["install", package] => tv_pkg::install(&ctx, Path::new(package), adopt).map(outcome),
+        ["install", package] => tv_pkg::install(&ctx, Path::new(package)).map(outcome),
         ["remove", id] => tv_pkg::remove(&ctx, id).map(outcome),
         ["list"] => tv_pkg::list(&ctx).map(|states| {
             let components: Vec<Value> = states
