@@ -1,9 +1,12 @@
 //! What the services and apps on the TV are for, in words: each one's
 //! purpose group, a name and one sentence. Written by hand from what ran on
 //! tv-living (T-PTMDEUC, 2026-11-29): unit and app names, descriptions,
-//! binaries and process names. Where those do not make a Samsung service's
-//! purpose clear, its entry says so instead of guessing. Anything not here
-//! is grouped by kind (an app under Apps, a service under The system).
+//! binaries and process names. The Samsung services whose names say
+//! nothing were worked out from their binaries' strings, open files,
+//! sockets and package manifests (2026-11-29); the evidence for each is in
+//! docs/samsung-services.md, and "probably" marks what is still a
+//! reading of that evidence. Anything not here is grouped by kind (an app
+//! under Apps, a service under The system).
 
 /// What a program is for. The order is the overview's tie-break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -116,9 +119,6 @@ const fn known(key: &'static str, group: Group, name: &'static str, what: &'stat
 
 use Group::*;
 
-/// What a Samsung background app that explains nothing is for.
-pub const UNDOCUMENTED_APP: &str = "A Samsung background app; Samsung does not say what it is for.";
-
 pub const KNOWN: &[Known] = &[
     // Home screen & menus.
     known("com.samsung.tv.csfs", Home, "Samsung Home", "The home screen and its app bar."),
@@ -129,12 +129,17 @@ pub const KNOWN: &[Known] = &[
     known("org.tizen.volume-app", Home, "Volume bar", "Shows the volume when you change it."),
     known("com.samsung.tv.sboard-app", Home, "On-screen keyboard", "Samsung's keyboard for typing with the remote."),
     known("com.samsung.tv.fuzzy-search-engine", Home, "Search", "Finds apps and shows when you search."),
-    known("com.samsung.tv.preview-updater", Home, "Home previews", "Updates the preview pictures in Samsung Home."),
+    // Loads each app's UpdatePreview.dll plugin on a timer (preview-updater.dll).
+    known("com.samsung.tv.preview-updater", Home, "Home previews", "Runs apps' preview plugins on a timer, so the rows under their tiles in Samsung Home stay current."),
     known("org.tizen.content-tiles-provider", Home, "Home tiles", "Supplies the tiles that Samsung Home shows."),
     known("com.samsung.tv.waapp-contents-provider", Home, "App tiles", "Supplies content from web apps to Samsung Home."),
-    known("ContentServiceManager", Home, "Content service", "Fetches the shows and apps that Samsung Home suggests."),
+    // TileSyncScheduler, AcceleratorDataManager, MvpdRegister in its binary.
+    known("ContentServiceManager", Home, "App shortcuts", "Downloads the shortcuts that apps show under their tiles in Samsung Home, and your TV provider's app settings."),
     known("global-notif-service.service", Home, "Notifications", "Shows notifications on screen."),
     known("org.tizen.welcome-mode", Home, "Welcome screen", "Samsung's welcome screen."),
+    // A D-Bus service com.uifw.colorpick (averagecolor.cpp) from Samsung's UI
+    // framework; which app asks it was not found.
+    known("color-pick.service", Home, "Picture colour", "Works out the average colour of the picture, probably so Samsung's menus can match it."),
     // Apps.
     known("org.tizen.browser", Apps, "Internet", "Samsung's web browser."),
     known("com.samsung.tv.cobalt-yt", Apps, "YouTube", "YouTube."),
@@ -149,14 +154,23 @@ pub const KNOWN: &[Known] = &[
     known("org.tizen.chromium-efl.wrt-service-broker", Apps, "Web app background service", "Runs the background parts of web apps."),
     known("dta-agent.service", Apps, "App copy protection", "Installs the copy protection (DRM) that downloaded apps need."),
     known("com.samsung.tv.lightweight-node-service", Apps, "Node.js service", "Runs small background services for apps (Spotify Connect runs here)."),
+    // Unit: "Samsung gaming hub daemon service".
+    known("com.samsung.tv.ghdaemon", Apps, "Gaming Hub helper", "Notices which games and game controllers you use, for Gaming Hub's recently played list and game mode."),
     // Watching TV.
     known("org.tizen.tv-viewer", Tv, "TV viewer", "Plays live channels and shows the channel banner."),
     known("tvs_deamon.service", Tv, "TV service", "The core of watching TV: tuner, channels and inputs."),
     known("tvs_lite.service", Tv, "TV service helper", "A smaller helper of the TV service."),
     known("tvs-ht.service", Tv, "TV service helper (HT)", "A helper of the TV service."),
     known("source-service.service", Tv, "Inputs", "Switches between TV, HDMI and the other sources."),
-    known("slive-provider-daemon.service", Tv, "Samsung TV Plus", "Samsung's free streaming channels."),
-    known("bms.service", Tv, "Samsung TV Plus helper", "Part of Samsung TV Plus."),
+    known("slive-provider-daemon.service", Tv, "Samsung TV Plus", "Samsung's free streaming channels, with their programme guide."),
+    // bms-service: BmsCreatePlayer, BmsGetAdMarkerData.
+    known("bms.service", Tv, "Samsung TV Plus player", "Plays Samsung TV Plus channels, including their ad breaks."),
+    // Nagra + Samsung: /dev/dvb/adapter0/hcas0, CASManager, TVkeyInfo, tvkey-cloud.
+    known("nagsam-daemon.service", Tv, "TVkey pay-TV", "Decrypts pay-TV channels from providers that use TVkey (Nagra's card-less pay-TV), via the internet or a TVkey USB stick."),
+    // UEI QuickSet: IR codesets, "Online Quickset sniffing", aircon keymaps, /dev/lirc1.
+    known("com.samsung.tv.qse-daemon.service", Tv, "Universal remote setup", "Recognises the boxes, soundbars and air conditioners the remote can control and looks up their infrared codes, partly online (UEI QuickSet)."),
+    // libbam: BackgroundAppManager, AITParser.
+    known("bam.service", Tv, "HbbTV app manager", "Starts and stops the red-button apps that a channel lists in its broadcast."),
     known("org.tizen.hbbtv", Tv, "HbbTV", "Red-button apps that broadcasters send with their channels."),
     known("ug-hbbtv-efl", Tv, "HbbTV display", "Draws the red-button apps."),
     known("org.tizen.hbbtv-service", Tv, "HbbTV messages", "Passes broadcasters' messages to the red-button apps."),
@@ -196,6 +210,19 @@ pub const KNOWN: &[Known] = &[
     known("com.samsung.tv.digitalbutler-daemon", Phones, "Digital Butler", "Finds nearby devices and helps connect them."),
     known("user-presence.service", Phones, "Presence", "Notices whether someone is home, for SmartThings."),
     known("wifi-presence.service", Phones, "Wi-Fi presence", "Notices phones on the Wi-Fi, for SmartThings."),
+    // Tizen user awareness (libua-api): BLE and Wi-Fi device detection, motion.
+    known("ambient-ua-agent.service", Phones, "Phone presence", "Looks for your registered phones over Bluetooth and Wi-Fi, and for motion, to tell whether someone is home."),
+    // Its unit says "Start TV viewer", wrongly: Wi-Fi Direct listen, NFC tap,
+    // launches ScreenMirroring-app-tv.
+    known("p2p-asm.service", Phones, "Screen Mirroring listener", "Keeps Wi-Fi Direct listening so phones can start mirroring to the TV, also by tapping it."),
+    known("p2p-asm-UI", Phones, "Screen Mirroring prompts", "Shows the connecting, allow and deny pop-ups when a phone mirrors to the TV."),
+    // D-Bus org.tizen.registerdevice: rdm_request_access, allow/deny list.
+    known("register-device.service", Phones, "Allowed devices", "Remembers which phones you allowed or denied, and asks when a new one connects."),
+    // TV2MOBILE/MOBILE2TV over a Bluetooth SPP socket; logs the TV's MACs and SSID.
+    known("registertv-service.service", Phones, "Phone pairing", "Gives Samsung phones the TV's Bluetooth and Wi-Fi addresses over Bluetooth, so they can connect to it quickly."),
+    // lighttpd on :8080 (LAN) and 127.0.0.1:8443; pluginentries.xml routes
+    // /ws/apps (DIAL), /ws/apps/HbbTV, /ws/apps/TVkey, /smartthings, /ws/RoomSpk.
+    known("org.tizen.webserver.service", Phones, "Local web server", "A web server on port 8080 that phones and other devices use to start apps (DIAL), for HbbTV, SmartThings and Wi-Fi speakers."),
     // Voice & Bixby.
     known("org.tizen.voice-app", Voice, "Voice control", "Handles the remote's microphone button."),
     known("org.tizen.voice-client", Voice, "Voice client", "Passes what you say to the voice assistant."),
@@ -207,6 +234,8 @@ pub const KNOWN: &[Known] = &[
     known("com.samsung.tv.ondevice-voice", Voice, "On-device voice", "Understands simple voice commands without the internet."),
     known("com.samsung.tv.action-planner-service", Voice, "Voice actions", "Turns voice requests into actions on the TV."),
     known("org.tizen.tts-engine-vd-interrupt", Voice, "Text to speech", "Reads text out loud, for Voice Guide."),
+    // Unit needs featureconf voice.farfield_passthru_support; Bixby/Alexa soundbar strings.
+    known("com.samsung.tv.passthru-service", Voice, "Soundbar microphone", "Passes what you say to a Samsung soundbar's microphone on to Bixby or Alexa on the TV."),
     // Bluetooth, USB & accessories.
     known("bluetooth-frwk-service.service", Devices, "Bluetooth", "The Bluetooth connection itself."),
     known("bt.connectionmanager.service", Devices, "Bluetooth connections", "Connects Bluetooth headphones, speakers and keyboards."),
@@ -221,6 +250,14 @@ pub const KNOWN: &[Known] = &[
     known("usb-launcher-service.service", Devices, "USB devices", "Reacts to USB drives and devices being plugged in."),
     known("com.samsung.tv.nfc-daemon.service", Devices, "NFC", "Tapping a phone on the TV or remote."),
     known("wireless-cam-service.service", Devices, "Wireless camera", "Uses a phone as a camera for video calls."),
+    // "Mobile-Cam-AI" over msf-server (127.0.0.1:8001).
+    known("aifw-msf-service.service", Devices, "Phone camera AI", "Runs AI features on the picture of a phone used as the TV's camera."),
+    // Bluetooth SPP socket, soundbar/Q-Symphony connect pop-ups.
+    known("registerav-service.service", Devices, "Soundbar pairing", "Pairs Samsung soundbars and rear speakers over Bluetooth and shows their connection pop-ups."),
+    // D-Bus org.tizen.tv.ssc: IsSoundBarConnected, symphony, eARC, woofer.
+    known("ssc-service.service", Devices, "Soundbar control", "Controls a connected Samsung soundbar: Q-Symphony, eARC, sound modes and the subwoofer."),
+    // D-Bus org.tizen.tv.networkspeaker.server; listens on TCP 15500, UDP 15600.
+    known("org.tizen.acm-service.service", Devices, "Wi-Fi speakers", "Plays the TV's sound on Samsung Wi-Fi soundbars and speakers, and groups them for surround and multiroom."),
     // Network.
     known("connman.service", Network, "Network connection", "Keeps the TV connected to the network."),
     known("net-config.service", Network, "Network settings", "Applies the network settings."),
@@ -232,15 +269,30 @@ pub const KNOWN: &[Known] = &[
     known("connman-logger.service", Network, "Network log", "Logs network events."),
     known("mdnsd.service", Network, "Device discovery", "Finds devices on the network and announces the TV."),
     known("sddp.service", Network, "Device discovery (SDDP)", "Announces the TV to other devices on the network."),
+    // libawm: rssi, interference, link speed, retry rate; memory/awm/intf_bufering.
+    known("awm-service.service", Network, "Wi-Fi quality monitor", "Measures the Wi-Fi signal, interference and speed, probably to tell when video buffers because of it."),
     // Ads, tracking & reports.
     known("org.tizen.tv.sp-kpi.service", Tracking, "Usage statistics", "Reports how the TV is used to Samsung."),
     known("issue_report_agent.service", Tracking, "Problem reports", "Sends problem reports to Samsung."),
     known("abnormal_user_behavior.service", Tracking, "Unusual use reports", "Watches for unusual use and reports it."),
     known("stability-monitor.service", Tracking, "Stability monitor", "Watches for crashes and freezes."),
-    known("com.samsung.tv.context-aware-service.service", Tracking, "Context awareness", "Learns how and when you use the TV."),
-    known("com.samsung.tv.context-aware-agent.service", Tracking, "Context awareness agent", "Part of context awareness."),
-    known("com.samsung.tv.activity-inference-service.service", Tracking, "Activity guessing", "Guesses what you are doing with the TV from how it is used."),
-    known("screen-analysis-service-manager.service", Tracking, "Screen analysis", "Analyses what is on screen."),
+    // DLF ("data logging framework"): collectors for app, broadcast, remocon,
+    // power, setting, kpi; follows vconf db/menu/system/data-service.
+    known("data-service.service", Tracking, "Viewing data hub", "Collects what you watch, which apps you open, remote presses and power and settings events, for Samsung's viewing history and statistics."),
+    // SmartDB.db (Channel table with MostWatched), ContextServerDataSender, weather.
+    known("com.samsung.tv.context-aware-service.service", Tracking, "Viewing history", "Keeps a history of the channels and apps you watch and when, for recommendations, and sends some of it to Samsung."),
+    known("com.samsung.tv.context-aware-agent.service", Tracking, "Viewing history agent", "Part of the viewing history service."),
+    // Presence/segment modes, RadarFetch, KPILogger; reads the viewing data hub.
+    known("com.samsung.tv.activity-inference-service.service", Tracking, "Activity guessing", "Guesses whether someone is watching and what they are doing from the TV's events, and logs it for Samsung's statistics."),
+    // Starts sa-ui-detector (contents-ui-detector) and ai-cc-position-service.
+    known("screen-analysis-service-manager.service", Tracking, "Screen analysis", "Starts the picture analysers: the menu detector that content recognition uses, and subtitle positioning."),
+    // ACRInfoCollector, CheckProgramChangeOfTuner, ContentsInfoLogSender.
+    known("com.samsung.tv.cis", Tracking, "Programme recognition", "Works out which programme is on, for content recognition (ACR), and logs it for Samsung."),
+    known("com.samsung.tv.cis-api-service-app", Tracking, "Programme recognition API", "Tells other Samsung apps which programme is on."),
+    // PromotionTable, BenefitApply, /promotion/v1/content/notificationcheck.
+    known("org.tizen.dseal", Tracking, "Promotions", "Fetches Samsung's promotions and bundled offers, such as streaming trials, and shows them as notifications."),
+    // Runs `dlogutil ... CSFS DEVICED screend` into /tmp/hitcomp/SSM_Buffer.
+    known("com.samsung.hitcomp", Tracking, "Home log recorder", "Keeps a compressed log of Samsung Home, power and screen events for Samsung's problem reports."),
     known("canalysis.service", Tracking, "Analytics", "Samsung's analytics."),
     known("canalysis-service.service", Tracking, "Analytics", "Samsung's analytics."),
     known("adagent-service.service", Tracking, "Ad agent", "Samsung's advertising agent."),
@@ -317,17 +369,18 @@ pub const KNOWN: &[Known] = &[
     known("org.tizen.tv.factory-service.service", System, "Factory tools", "Used in the factory and the service menu."),
     known("org.tizen.tv.automation-service.service", System, "Factory automation", "Used for automated testing in the factory."),
     known("product-operating.service", System, "Product settings", "Applies settings for this model and country."),
-    // Samsung background apps that say nothing about what they do (their
-    // names are not documented anywhere public either). Listed so they are
-    // not taken for apps you opened.
-    known("com.samsung.hitcomp", System, "hitcomp", UNDOCUMENTED_APP),
-    known("p2p-asm-UI", System, "p2p-asm UI", UNDOCUMENTED_APP),
-    known("com.samsung.tv.ghdaemon", System, "GHDaemon", UNDOCUMENTED_APP),
-    known("com.samsung.tv.cis", System, "CIS service", UNDOCUMENTED_APP),
-    known("com.samsung.tv.cis-api-service-app", System, "CIS API service", UNDOCUMENTED_APP),
-    known("org.tizen.dseal", System, "Dseal", UNDOCUMENTED_APP),
-    known("comss", System, "comss", UNDOCUMENTED_APP),
-    known("com.samsung.tv.passthru-service", System, "Passthru service", UNDOCUMENTED_APP),
+    // libcoreapp-api is loaded by tv-viewer, menu, hbbtv and settings-service.
+    known("coreapp-service.service", System, "Core app helper", "Starts and keeps track of Samsung's core apps: the TV viewer, Settings and HbbTV."),
+    // Installs PlayReady, Widevine, Verimatrix and Marlin keys at boot.
+    known("psa-init.service", System, "DRM keys", "Puts the copy protection keys in place that streaming apps need."),
+    // gpms.samsungqbe.com: /gpm/provisioning, /gpm/abtest.
+    known("comss", System, "Samsung server settings", "Asks Samsung which servers and settings to use in your country, including A/B test settings."),
+    known("sesd.service", System, "Samsung services switch", "Turns Samsung's account services on or off, depending on whether you agreed to their terms."),
+    // Root; .scs-agent.db, PluginManagerAction, XMPP notifications, appbinarymanager.
+    known("scs-agent.service", System, "Security agent", "Fetches security policies and plugins from Samsung and runs them as root, for the device policy manager."),
+    known("aifw-data-manager.service", System, "AI model files", "Puts the AI models that apps and updates bring in place."),
+    // Loads tztv-tagpro-kmod.ko; KeyCombination, processes.txt, USB path, temperature.
+    known("org.tizen.tv.tagpro-service-tv.service", System, "Service recorder", "Records process and temperature history, and saves it to a USB stick when a service engineer asks."),
 ];
 
 /// A known program by unit, app or package id.
@@ -357,7 +410,7 @@ mod tests {
             lookup("com.samsung.tv.csfs").map(|known| known.group),
             Some(Group::Home)
         );
-        assert!(lookup("nagsam-daemon.service").is_none());
+        assert!(lookup("made-up.service").is_none());
         // Every option a group offers is one tv-blockd has.
         for group in Group::ALL {
             for key in group.tweaks() {
