@@ -272,16 +272,15 @@ pub const KNOWN: &[Known] = &[
     // libawm: rssi, interference, link speed, retry rate; memory/awm/intf_bufering.
     known("awm-service.service", Network, "Wi-Fi quality monitor", "Measures the Wi-Fi signal, interference and speed, probably to tell when video buffers because of it."),
     // Ads, tracking & reports.
-    known("org.tizen.tv.sp-kpi.service", Tracking, "Usage statistics", "Reports how the TV is used to Samsung."),
-    known("issue_report_agent.service", Tracking, "Problem reports", "Sends problem reports to Samsung."),
-    known("abnormal_user_behavior.service", Tracking, "Unusual use reports", "Watches for unusual use and reports it."),
-    known("stability-monitor.service", Tracking, "Stability monitor", "Watches for crashes and freezes."),
+    known("org.tizen.tv.sp-kpi.service", Tracking, "Health reports", "Collects hardware faults and early warnings (HDMI, network, picture) for Samsung."),
+    known("issue_report_agent.service", Tracking, "Problem reports", "Collects logs and crash dumps and uploads them to Samsung."),
+    known("abnormal_user_behavior.service", Tracking, "Unusual use reports", "Records what looks like unusual use, for problem reports."),
     // DLF ("data logging framework"): collectors for app, broadcast, remocon,
     // power, setting, kpi; follows vconf db/menu/system/data-service.
     known("data-service.service", Tracking, "Viewing data hub", "Collects what you watch, which apps you open, remote presses and power and settings events, for Samsung's viewing history and statistics."),
     // SmartDB.db (Channel table with MostWatched), ContextServerDataSender, weather.
     known("com.samsung.tv.context-aware-service.service", Tracking, "Viewing history", "Keeps a history of the channels and apps you watch and when, for recommendations, and sends some of it to Samsung."),
-    known("com.samsung.tv.context-aware-agent.service", Tracking, "Viewing history agent", "Part of the viewing history service."),
+    known("com.samsung.tv.context-aware-agent.service", Tracking, "Viewing history agent", "Learns your volume and picture habits and suggests settings."),
     // Presence/segment modes, RadarFetch, KPILogger; reads the viewing data hub.
     known("com.samsung.tv.activity-inference-service.service", Tracking, "Activity guessing", "Guesses whether someone is watching and what they are doing from the TV's events, and logs it for Samsung's statistics."),
     // Starts sa-ui-detector (contents-ui-detector) and ai-cc-position-service.
@@ -335,6 +334,7 @@ pub const KNOWN: &[Known] = &[
     known("org.tizen.autofilld", System, "Autofill", "Fills in text fields."),
     known("scim.service", System, "Text input", "Typing support for all apps."),
     known("pushd.service", System, "Push messages", "Receives push messages for apps."),
+    known("stability-monitor.service", System, "Memory watchdog", "Closes apps and processes when memory or the processor runs short."),
     known("device-policy-manager.service", System, "Device policy", "Enforces Samsung's device rules and reports security events."),
     known("reclaimd.service", System, "Memory reclaimer", "Frees memory early so apps keep running."),
     known("resourced.service", System, "Resource manager", "Shares memory and CPU between apps."),

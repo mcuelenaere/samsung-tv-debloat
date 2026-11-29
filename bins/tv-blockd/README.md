@@ -26,7 +26,8 @@ Every 60 s, and right after each configuration change, it reconciles:
     `vision-data-recognition-service`, `elt-daemon`,
     `emergency-log-transmitter`, `contents-recognition-service`,
     `contents-ui-detector-service`, `mirroring-recognition-manager`,
-    `kpi-logging`, `devicetracker`; kills `EdgeScraper` and
+    `kpi-logging`, `devicetracker`, `org.tizen.tv.sp-kpi`,
+    `abnormal_user_behavior`, `issue_report_agent`; kills `EdgeScraper` and
     `contents-ott-detector`; the `/tmp/eltlaunch.cond` brake.
   - **airplay** (off): `com.samsung.tv.airplay-service(-2)` `.service` and
     `.path`; closes `com.samsung.tv.airplay-app(-2)`. iPhones and Macs can no

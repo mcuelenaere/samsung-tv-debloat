@@ -96,6 +96,13 @@ const SERVICES: &[Services] = &[
             "mirroring-recognition-manager.service",
             "kpi-logging.service",
             "devicetracker.service",
+            // Hardware early-warning and KPI events; other programs only
+            // write its `db/sp-kpi/*` counters, nothing calls it.
+            "org.tizen.tv.sp-kpi.service",
+            // Collects dumps and logs and uploads them; abnormal_user_behavior
+            // (Requires= it) records "unusual use" sessions for it.
+            "abnormal_user_behavior.service",
+            "issue_report_agent.service",
         ],
         processes: &["EdgeScraper", "contents-ott-detector"],
         apps: &[],
