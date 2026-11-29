@@ -10,10 +10,10 @@ if [ ! -e /opt/tv-suite/early-disabled ]; then
         # The handoff needs PID 1 to exec a System::Tools-labelled cover and
         # the watchdog to stat /proc/1/exe from this context: record both.
         /usr/bin/printf 'pid1_label=%s hook_label=%s\n' \
-            "$(/usr/bin/cat /proc/1/attr/current)" "$(/usr/bin/cat /proc/self/attr/current)"
+            "$(/usr/bin/cat /proc/1/attr/current 2>/dev/null)" "$(/usr/bin/cat /proc/self/attr/current 2>/dev/null)"
         /usr/bin/printf 'pid1_exe_stat=%s systemd_stat=%s\n' \
-            "$(/usr/bin/stat -L -c %d:%i /proc/1/exe)" \
-            "$(/usr/bin/stat -L -c %d:%i /usr/lib/systemd/systemd)"
+            "$(/usr/bin/stat -L -c %d:%i /proc/1/exe 2>/dev/null)" \
+            "$(/usr/bin/stat -L -c %d:%i /usr/lib/systemd/systemd 2>/dev/null)"
         /usr/bin/printf 'boot_id=%s\n' "$(/usr/bin/cat /proc/sys/kernel/random/boot_id)"
     } >> "$_tv_early_dir/xkb-marker.log"
     /usr/bin/sync

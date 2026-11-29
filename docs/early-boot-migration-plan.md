@@ -3,12 +3,10 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phase 1 offline steps 1–2 done (host + container tested); TV steps 3–4
-not started. No TV mutation or reboot is approved by this document.**
-
-Open before step 4: the marker run must show PID 1's pre-systemd SMACK label,
-whether the hook can stat `/proc/1/exe`, and further stock boot timing samples
-(see "Measured stock boot timing").
+Status: **Phase 1 steps 1–3 done. Offline steps are host and container
+tested. The marker-only TV run passed on 2026-11-29 and the cache input is
+restored to stock. Step 4 (one-shot handoff) has not started. No further TV
+mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
 
@@ -87,6 +85,54 @@ but healthy boot into a reboot. One-shot disarm makes that harmless, but it
 voids the test. Tighten only after more samples. The marker hook now logs
 `/proc/uptime`, so each test boot adds one. `systemd-analyze` is not
 installed and the journal is volatile, so earlier boots cannot be measured.
+
+A second sample, from the step 3 marker boot (boot ID `b69a0272…`, triggered
+with `reboot` over SSH), agrees: hook at 0.72 s, systemd at 1.24 s, AT-HUB
+4.53–11.40 s, marker written at ≈11.35 s.
+
+#### Step 3 marker result (2026-11-29)
+
+Setup:
+- The original cache value `20260224_181045\n` (mode 644, label `System`,
+  mtime epoch 0.8) is kept at `/opt/tv-suite/early/cache_version.orig` and
+  off-device.
+- The hook was installed at `/opt/tv-suite/early/xkb-marker-hook.sh`.
+- Before arming, the TV's own `keymap_update.sh` was run in a container with
+  the injected value. It took the normal-boot branch and left the cache file
+  and keymap files untouched.
+- The hook was also sourced once on the TV from a `System`-labelled shell.
+
+Boot evidence:
+
+```
+xkb_marker time=0 uptime=0.72 1.35 pid=185 ppid=182
+pid1_exe=/usr/bin/bash
+pid1_label=_ hook_label=System
+pid1_exe_stat=45843:61904 systemd_stat=45843:4704
+```
+
+- The hook runs while PID 1 is still `init.wrapper` (bash), about 0.5 s before
+  the systemd exec.
+- PID 1's pre-systemd SMACK label is `_`. Every stock boot already has that
+  label exec the `System::Tools`-labelled `/usr/lib/systemd/systemd`, so a
+  cover labelled `System::Tools` matches what already works.
+- The hook context can stat `/proc/1/exe`, so the late-arrival check works.
+  Stat also works from `System` after systemd starts (checked separately), so
+  the watchdog check works.
+- Wall-clock time is still 0 at the hook, so evidence must use uptime and the
+  boot ID.
+- Home (Enlightenment) came up and SSH returned 20 s after `reboot`.
+- After the run, the cache input was rewritten in place from the backup, with
+  the same inode, mode, label and mtime.
+
+Open for step 4:
+- Can a `_`-labelled PID 1 create links in the transmuting `System::Run`
+  `/run/systemd/system`? Phase 1's handoff installs no masks; if it fails,
+  the wrapper fails open.
+- Compare `systemctl --failed` on the next stock boot. This boot listed the
+  voice units and `adagent` (expected, from tv-blockd's changes) plus
+  `aov-service`, `rct-service`, `vdca-update` and `systemd-udev-trigger`.
+  There is no earlier list to compare against.
 
 ### 4. Fail-open wrapper
 
