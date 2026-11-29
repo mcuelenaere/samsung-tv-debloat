@@ -9,7 +9,8 @@ cp "$bin/tv-early-init" /src/rooting/payloads/early/xkb-handoff-once.sh /opt/tv-
 cp "$bin/real-init" /usr/lib/systemd/systemd
 echo 20260224_181045 > /opt/tv-suite/early/cache_version.orig
 echo "0'; . /opt/tv-suite/early/xkb-handoff-once.sh; _current_keymap_version=\$_current_build_version; #" \
-    > /var/lib/xkb/cache_version.txt
+    > /opt/tv-suite/early/cache_version.armed
+cp /opt/tv-suite/early/cache_version.armed /var/lib/xkb/cache_version.txt
 ln -s /run/booted /run/at-hub-boot.log
 
 hook_delay=0 no_exec=
@@ -23,6 +24,10 @@ case $CASE in
     disarm-fail) rm /opt/tv-suite/early/cache_version.orig ;;
     stop) touch /opt/tv-suite/early-disabled ;;
     hang) no_exec=1 ;;
+    persistent) touch /opt/tv-suite/early/persistent ;;
+    persistent-hang) touch /opt/tv-suite/early/persistent; no_exec=1 ;;
+    missing-binary) rm /opt/tv-suite/early/tv-early-init ;;
+    bad-policy) echo 'mask ../escape.service' > /opt/tv-suite/etc/early-policy ;;
 esac
 
 export WORK=/run

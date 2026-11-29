@@ -390,6 +390,10 @@ pub struct WatchdogConfig {
     pub handoff_timeout: Duration,
     pub boot_timeout: Duration,
     pub poll_interval: Duration,
+    /// Persistent mode: `(armed value, cache input)`. The early shell disarms
+    /// on every boot; only a boot proven good arms the next one, so a failed
+    /// boot is always followed by a stock boot.
+    pub rearm: Option<(PathBuf, PathBuf)>,
 }
 
 impl Default for WatchdogConfig {
@@ -404,6 +408,7 @@ impl Default for WatchdogConfig {
             handoff_timeout: Duration::from_secs(15),
             boot_timeout: Duration::from_secs(180),
             poll_interval: Duration::from_secs(1),
+            rearm: None,
         }
     }
 }
@@ -425,7 +430,36 @@ pub fn watchdog(
         std::thread::sleep(config.poll_interval);
     }
     let _ = append_evidence(&config.evidence, "booted");
+    if let Some((armed, cache)) = &config.rearm {
+        let outcome = match rearm(armed, cache) {
+            Ok(()) => "rearmed".to_owned(),
+            Err(error) => format!("rearm_error {error}"),
+        };
+        let _ = append_evidence(&config.evidence, &outcome);
+    }
     WatchdogOutcome::Booted
+}
+
+/// Replace `cache` with the armed value, atomically and durably. A failure
+/// leaves the disarmed (stock) value, so the next boot is stock.
+pub fn rearm(armed: &Path, cache: &Path) -> Result<(), String> {
+    let value = fs::read(armed).map_err(|error| format!("read {}: {error}", armed.display()))?;
+    if value.is_empty() || value.len() > 4096 {
+        return Err(format!("{}: implausible armed value", armed.display()));
+    }
+    let temporary = cache.with_extension("tv-early-rearm");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temporary)
+        .map_err(|error| format!("open {}: {error}", temporary.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    file.write_all(&value)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)))
+        .and_then(|()| fs::rename(&temporary, cache))
+        .map_err(|error| format!("write {}: {error}", cache.display()))
 }
 
 fn wait_for_real_pid(config: &WatchdogConfig) -> bool {
@@ -525,6 +559,7 @@ mod tests {
             handoff_timeout: Duration::from_millis(20),
             boot_timeout: Duration::from_millis(20),
             poll_interval: Duration::from_millis(2),
+            rearm: None,
         }
     }
 
@@ -639,5 +674,38 @@ mod tests {
         let outcome = watchdog(&config, |outcome| calls.push(outcome));
         assert_eq!(outcome, WatchdogOutcome::Booted);
         assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn only_a_good_boot_rearms_and_a_bad_armed_value_leaves_stock() {
+        let dir = temp_dir("rearm");
+        let armed = dir.join("armed");
+        let cache = dir.join("cache_version.txt");
+        fs::write(&armed, "0'; . hook; #\n").unwrap();
+        fs::write(&cache, "20260224_181045\n").unwrap();
+        let mut config = watchdog_config(&dir);
+        config.rearm = Some((armed.clone(), cache.clone()));
+
+        // Hung handoff: no rearm, cache stays stock.
+        assert_eq!(
+            watchdog(&config, |_| {}),
+            WatchdogOutcome::RebootHandoffTimeout
+        );
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "20260224_181045\n");
+
+        // Good boot: rearmed.
+        config.real = std::env::current_exe().unwrap();
+        config.exe_override = Some(config.real.clone());
+        fs::write(&config.boot_marker, "stock").unwrap();
+        assert_eq!(watchdog(&config, |_| {}), WatchdogOutcome::Booted);
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "0'; . hook; #\n");
+
+        // Missing or empty armed value: error, cache untouched.
+        fs::write(&cache, "20260224_181045\n").unwrap();
+        fs::write(&armed, "").unwrap();
+        assert!(rearm(&armed, &cache).is_err());
+        fs::remove_file(&armed).unwrap();
+        assert!(rearm(&armed, &cache).is_err());
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "20260224_181045\n");
     }
 }

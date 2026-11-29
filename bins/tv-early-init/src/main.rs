@@ -110,6 +110,11 @@ fn parse_watchdog(config: &mut WatchdogConfig, args: &[OsString]) -> Result<(), 
             "--evidence" => config.evidence = next_value(args, &mut index, &name)?,
             "--handoff-secs" => config.handoff_timeout = seconds(args, &mut index, &name)?,
             "--boot-secs" => config.boot_timeout = seconds(args, &mut index, &name)?,
+            "--rearm" => {
+                let armed = next_value(args, &mut index, &name)?;
+                let cache = next_value(args, &mut index, &name)?;
+                config.rearm = Some((armed, cache));
+            }
             _ => return Err(format!("unknown watchdog argument {name}")),
         }
         index += 1;
@@ -121,7 +126,7 @@ fn fatal_usage(error: &str) -> ! {
     eprintln!("tv-early-init: {error}");
     eprintln!(
         "usage: tv-early-init handoff [--real P --cover P --policy P --unit-dir D --evidence P --handoff-marker P --hosts-source P --hosts-file P --hosts-target P]   (test mode; as PID 1 with any other argv: production handoff)\n\
-         tv-early-init watchdog [--real P --boot-marker P --evidence P --handoff-secs N --boot-secs N]"
+         tv-early-init watchdog [--real P --boot-marker P --evidence P --handoff-secs N --boot-secs N --rearm ARMED CACHE]"
     );
     std::process::exit(2)
 }
