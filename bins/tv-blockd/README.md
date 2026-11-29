@@ -290,6 +290,15 @@ no second unit list.
 boot where the XKB hook is armed (`docs/early-boot-migration-plan.md`). On
 other boots the file is unused.
 
+While `hosts` is on, the policy also has a `hosts` line, and tv-blockd keeps
+its last generated hosts file at `/opt/tv-suite/var/hosts-early` (0600,
+atomic, fsynced). The wrapper copies that file to `/run/tv-suite/hosts` and
+binds it over `/etc/hosts` before systemd starts. The daemon's in-place
+rewrites then reach every namespace through the same inode.
+
+The TV's original entries are kept in `/opt/tv-suite/var/hosts.original`,
+because an early-bound PID 1 never shows the stock file.
+
 The policy has no early form of brakes. `/tmp/eltlaunch.cond` gates only
 `emergency-log-transmitter.service`, which the same option already masks.
 `/tmp` is also a tmpfs that systemd mounts later, so a file written there

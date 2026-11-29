@@ -3,11 +3,12 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phases 1–3 done on the TV (2026-11-29). The generated 39-unit
-policy held through one armed boot. The tv-blockd that generates it is
-deployed on tv-living. The cache input is stock (one-shot disarm), so a
-normal boot still uses only tv-blockd's late masks. Phases 4–5 have not
-started. No further TV mutation or reboot is approved by this document.**
+Status: **Phases 1–4 done on the TV (2026-11-29). One armed boot applied
+the generated 39-unit policy and the early `/etc/hosts` bind. The branch's
+tv-blockd and tv-early-init are deployed on tv-living. The cache input is
+stock (one-shot disarm), so a normal boot still uses tv-blockd's late masks
+and late hosts mount. Phase 5 (persistent arming) has not started. No
+further TV mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
 
@@ -424,6 +425,50 @@ Persist the last valid generated hosts file as
 bind-mounts it over `/etc/hosts` before real systemd starts. The existing
 namespace reconciler remains responsible for new namespaces, propagation gaps,
 configuration changes, and unmounting when disabled.
+
+### Phase 4 implementation and TV result (2026-11-29)
+
+Design: there is no separate early hosts file to keep in sync.
+- tv-blockd keeps its last generated hosts file at
+  `/opt/tv-suite/var/hosts-early` (0600, atomic, fsynced). While `hosts` is
+  on, it adds a `hosts` line to the early policy.
+- The wrapper checks that this file starts with tv-blockd's marker and is
+  under 32 MiB. It then copies it to tv-blockd's own live path,
+  `/run/tv-suite/hosts`, and binds that over `/etc/hosts`.
+- tv-blockd rewrites the live file in place, so its updates reach the early
+  bind through the same inode. Its namespace reconciler finds the marker
+  and leaves the bind alone, and `hosts` off unmounts it as before.
+- The wrapper skips the bind if `/etc/hosts` is already marked (a wrapper
+  run again by `daemon-reexec`), and fails open on any error.
+- The TV's original hosts lines moved from `/run` to
+  `/opt/tv-suite/var/hosts.original`. After an early bind, PID 1's
+  `/etc/hosts` is ours from the start, so a runtime copy would capture the
+  blocked file. A mid-boot upgrade migrates the old `/run` copy.
+
+Tests:
+- A host unit test covers staging: missing, unmarked and valid files.
+- The container end-to-end test checks that PID 1 sees the early file, and
+  that tv-blockd-style in-place rewrites reach the bind.
+- On the TV, the wrapper's test mode was rehearsed as label `_` through a
+  `/run` alias. The staged file got `System::Run`, the same label as
+  tv-blockd's file.
+- UEP was enforcing on that boot and refused execs from `/opt`. The boot path
+  only execs through the cover and `/run` aliases, which are outside UEP's
+  prefixes, so it is unaffected.
+
+Armed boot (`286e32fa…`):
+- Evidence: hook `armed`; wrapper `policy masks=39`, `hosts mounted` and
+  `handoff`, all at uptime about 1 s; watchdog `booted`.
+- The `/etc/hosts` bind is mount ID 81, taken before systemd's mounts. All
+  293 processes saw tv-blockd's marked file.
+- tv-blockd's first reconcile reported `mounted=0`, because every namespace
+  had inherited the bind. The previous boot needed a late mount.
+- The live file kept the stock localhost aliases, and a blocked host
+  (`acr0.samsungcloudsolution.com`) resolved to `::`.
+- `hosts` off removed the early bind (PID 1 sees the stock file, and the
+  policy dropped `hosts`). `hosts` on re-mounted it.
+- `daemon-reexec` kept the bind. All 39 masks were in place, the cache
+  disarmed itself, and Home, network and the suite were fine.
 
 ## Phase 5 — persistent rollout
 
