@@ -1,0 +1,143 @@
+# Early boot migration and recovery plan
+
+*Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
+
+Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
+Status: **Phase 1 offline steps 1–2 done (host + container tested); TV steps 3–4
+not started. No TV mutation or reboot is approved by this document.**
+
+Open before step 4: the marker run must show PID 1's pre-systemd SMACK label,
+whether the hook can stat `/proc/1/exe`, and stock boot timings for the
+watchdog deadlines.
+
+## Goal and boundaries
+
+Use the XKB cache-version hook to install policy before systemd's initial
+transaction, so blocked Samsung components never start. Keep AT-HUB and the
+existing daemons as supervision and fallback. Do not move application patching,
+network access, package management, or UI behavior into early boot.
+
+The XKB path is primary. The fontconfig path is a research fallback, not a
+second simultaneously enabled hook. Standalone `otn2.0`/`otm` update boots are
+outside this mechanism and require separate persistent marker protection.
+
+## Recovery contract
+
+A boot-critical test must not rely on SSH, AT-HUB, systemd, networking, or a
+working desktop for recovery.
+
+### 1. Start without a boot-critical wrapper
+
+The first on-TV check is marker-only. The XKB payload writes execution evidence
+and returns. It does not bind-mount anything, cover systemd, install masks, or
+run `tv-early-init`. This establishes the primitive without changing boot
+behavior.
+
+### 2. One-shot disarm before every handoff test
+
+Before the early shell performs its first mount, it atomically restores the
+original cache input and verifies that restoration. If disarming or verification
+fails, it aborts without mounting. Therefore the next reboot uses the stock XKB
+path even when the current handoff test fails. Persistent re-arming is allowed
+only after repeated successful tests.
+
+The original cache bytes, installer inputs, wrapper, policy, and a rollback
+script are retained both on the TV and off-device. A separate root-only
+`early-disabled` stop file prevents the early shell from doing any work when
+present.
+
+### 3. Independent watchdog for handoff tests
+
+Before covering systemd, the early shell starts a separate static watchdog from
+a UEP-exempt `/run` alias. The watchdog:
+
+- shares no process, systemd, D-Bus, network, SSH, or UI dependency with the
+  wrapper;
+- waits for a short wrapper-handoff deadline and a longer known-good boot
+  deadline;
+- records timeout evidence on persistent storage where possible;
+- invokes the kernel reboot syscall directly on timeout;
+- is cancelled only after an existing stock boot marker proves that the normal
+  system reached the expected state.
+
+The exact deadlines come from measured stock boots with margin, not guesses.
+The watchdog itself is host-tested for timeout, cancellation, missing markers,
+and syscall failure. If the watchdog cannot be validated, no handoff test runs.
+
+### 4. Fail-open wrapper
+
+`tv-early-init` is a small static binary whose only jobs are policy setup and
+exec. It never intentionally returns from PID 1. On every error it attempts to
+lazy-unmount its cover with `MNT_DETACH` and exec the real systemd through a
+prepared `/run` alias. A normal `umount` is insufficient while the wrapper is
+executing. Late detection removes the cover so a later `daemon-reexec` cannot
+accidentally invoke the wrapper.
+
+### 5. Manual fallback
+
+A hard power cycle remains the manual fallback; one-shot disarm makes the next
+boot stock. Samsung USB/factory recovery is a destructive last resort, not the
+primary recovery mechanism. No handoff test proceeds unless its watchdog has
+been validated and the operator accepts that a hard power cycle may be needed.
+
+## Phase 1 — harmless validation
+
+1. Implement a small static ARMv7 `tv-early-init` and watchdog with host-side
+   unit/integration tests.
+2. Reproduce the exec handoff in an isolated Linux PID namespace, including
+   `MNT_DETACH`, real init remaining PID 1, late arrival, failed policy, failed
+   unmount, and watchdog timeout/cancellation.
+3. On TV, use only the marker-only XKB payload. Record the hook's timestamp,
+   `/proc/1/exe`, mount state, and boot ID, then return without changing the
+   boot sequence.
+4. Only after marker success and watchdog acceptance, run a one-shot handoff
+   that records evidence but installs no masks. AT-HUB and every existing
+   service remain unchanged.
+
+Acceptance: the primitive runs early, real systemd continues as PID 1, and the
+watchdog/disarm behavior is demonstrated before any policy is installed.
+
+## Phase 2 — one mask
+
+Use `dlogutil.service` as the pilot. The wrapper creates only
+`/run/systemd/system/dlogutil.service -> /dev/null`. Verify `LoadState=masked`,
+an empty process start timestamp, and that the process never existed during the
+boot. Check Home, networking, SSH, the suite, option toggles, and
+`daemon-reexec`. A failed or interrupted test must still boot normally.
+
+## Phase 3 — static boot policy
+
+Generate a small root-owned manifest from the same policy data as `tv-blockd`;
+do not maintain another handwritten unit list. Cover the update units, enabled
+telemetry/service options, and existing stock condition markers. The wrapper
+only creates masks and removes nothing else. It does not call vconf, fetch
+lists, stop processes, or launch apps.
+
+`tv-blockd` retains UI toggles, undo, vconf restoration, pkgmgr disables,
+AMD/preload handling, status, and runtime drift reconciliation.
+
+## Phase 4 — close the DNS window
+
+Persist the last valid generated hosts file as
+`/opt/tv-suite/var/hosts-early`. When host blocking is enabled, the wrapper
+bind-mounts it over `/etc/hosts` before real systemd starts. The existing
+namespace reconciler remains responsible for new namespaces, propagation gaps,
+configuration changes, and unmounting when disabled.
+
+## Phase 5 — persistent rollout
+
+- Protect every early input with root ownership and restrictive modes.
+- Validate exact firmware hashes at installation.
+- Test missing/corrupt policy, missing binaries, mount/unmount failure,
+  interrupted installation, late arrival, watchdog timeout, stop-file recovery,
+  option toggles, global undo, daemon reexec, and boot without a PC.
+- Repeat coordinated cold boots, then enable the payload persistently.
+- Keep AT-HUB service supervision and recovery rather than replacing everything.
+
+## Explicitly out of scope
+
+- AMD/app launch prevention beyond existing pkgmgr/buxton controls;
+- moving TizenTube or other application patches into early boot;
+- early network access or remote blocklist downloads;
+- claiming protection against standalone update boot before `init.wrapper`'s
+  earlier mode selection is addressed separately.

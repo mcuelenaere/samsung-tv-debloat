@@ -1,0 +1,15 @@
+[package]
+name = "tv-early-init"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tv-early-init"
+path = "src/main.rs"
+test = false
+
+[dependencies]
