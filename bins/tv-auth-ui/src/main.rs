@@ -1704,7 +1704,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
         "home_preload",
         "Don't preload Samsung Home",
         &format!(
-            "Frees memory; Samsung Home opens a little slower. Best with Custom Home on{}",
+            "Frees memory; Samsung Home opens a little slower{}",
             usage("home_preload")
         ),
         config["home_preload"] == true,
