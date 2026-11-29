@@ -7,7 +7,9 @@
 //!   change is shown as a prompt by `tv-auth-popupd` first;
 //! - **Permissions**: persistent root grants (toast mode, revoke) and the
 //!   daemon's recent decisions (`grants.audit`);
-//! - **Tweaks**: tv-blockd's and tv-patchd's settings.
+//! - **Tweaks**: tv-blockd's and tv-patchd's settings;
+//! - **System**: an htop-style view of tv-blockd's `system` snapshot (see
+//!   `system.rs`).
 //!
 //! It never sends `ui.hello`, so it does not compete with the popup daemon.
 //! It is an ordinary app window (`E_LAYER_CLIENT_NORMAL`), so opening it
@@ -38,6 +40,7 @@ use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tv_auth_ui::page::{Block, Card, Chip, Control, Row, Tone};
 use tv_auth_ui::store::{self, App, Group, State};
+use tv_auth_ui::system::{self, View as SystemView};
 use tv_efl::log::log_line;
 use tv_efl::widgets::*;
 use tv_efl::*;
@@ -94,6 +97,8 @@ const CATEGORIES: &[(&str, &str)] = &[
 ];
 
 const APP_ID: &[u8] = b"org.tvauth.ui\0";
+const APP_ID_STR: &str = "org.tvauth.ui";
+const UI_LOG: &str = "/tmp/tvauth-ui.log";
 const DELETE_REQUEST: &[u8] = b"delete,request\0";
 
 thread_local! {
@@ -143,6 +148,7 @@ enum Action {
     ToggleSdb,
     /// Remove the SSH key with this fingerprint.
     SshRemove(String),
+    System(system::Action),
 }
 
 /// Results from worker threads.
@@ -160,6 +166,8 @@ enum Job {
     Tweaks(Service, Option<String>, Result<Value, String>),
     /// tv-blockd's `system` snapshot.
     System(Result<Value, String>),
+    /// tv-blockd's `unit` details of a service.
+    Unit(String, Result<Value, String>),
     /// tv-authd's `access` view, with the message for a change it answers.
     Access(Option<String>, Result<Value, String>),
 }
@@ -227,6 +235,9 @@ struct Ui {
     /// tv-blockd's last `system` snapshot, and when the next was asked for.
     system: Option<Value>,
     system_asked: Option<Instant>,
+    system_view: SystemView,
+    /// tv-blockd's `unit` details of the service on screen.
+    unit: Option<(String, Value)>,
     /// tv-authd's `access` view: SSH, SDB and the keys.
     access: Option<Value>,
     exiting: bool,
@@ -261,6 +272,8 @@ impl Ui {
             patch: None,
             system: None,
             system_asked: None,
+            system_view: SystemView::default(),
+            unit: None,
             access: None,
             exiting: false,
             connected: false,
@@ -353,14 +366,20 @@ impl Ui {
             dirty |= self.on_job(job);
         }
         if !self.paused
-            && matches!(self.tab, Tab::System | Tab::Permissions)
+            && matches!(self.tab, Tab::System | Tab::Permissions | Tab::Tweaks)
             && self
                 .system_asked
                 .is_none_or(|asked| asked.elapsed().as_secs_f64() >= SYSTEM_REFRESH)
         {
             self.system_asked = Some(Instant::now());
             let jobs = self.jobs_tx.clone();
-            let with_system = self.tab == Tab::System;
+            // Tweaks shows what each option's processes use.
+            let with_system = matches!(self.tab, Tab::System | Tab::Tweaks);
+            let unit = self
+                .system_view
+                .unit()
+                .filter(|_| self.tab == Tab::System)
+                .map(str::to_owned);
             spawn(move || {
                 let _ = jobs.send(Job::Access(
                     None,
@@ -376,6 +395,9 @@ impl Ui {
                             .map_err(|error| format!("tv-blockd sent bad JSON: {error}"))
                     });
                 let _ = jobs.send(Job::System(result));
+                if let Some(unit) = unit {
+                    let _ = jobs.send(Job::Unit(unit.clone(), unit_call(&unit)));
+                }
             });
         }
         // Events are still drained while paused: a finished install shows
@@ -511,7 +533,7 @@ impl Ui {
             }
             Job::System(Ok(response)) => {
                 self.system = Some(response["system"].clone());
-                return self.tab == Tab::System;
+                return matches!(self.tab, Tab::System | Tab::Tweaks);
             }
             Job::Access(message, Ok(view)) => {
                 // Repaint only when something changed: polls come every 3 s.
@@ -533,6 +555,19 @@ impl Ui {
                 return false;
             }
             Job::System(Err(error)) => {
+                log_line(&error);
+                return false;
+            }
+            Job::Unit(unit, Ok(details)) => {
+                // Only for the service still on screen.
+                if self.system_view.unit() != Some(unit.as_str()) {
+                    return false;
+                }
+                let changed = self.unit.as_ref().map(|(_, value)| value) != Some(&details);
+                self.unit = Some((unit, details));
+                return changed && self.tab == Tab::System;
+            }
+            Job::Unit(_, Err(error)) => {
                 log_line(&error);
                 return false;
             }
@@ -662,17 +697,35 @@ impl Ui {
                 .as_ref()
                 .and_then(|screen| screen.focused().cloned())
         });
+        let mut status = self.status.clone();
         let (title, blocks) = match (self.tab, self.store.detail) {
             (Tab::Store, Some(group)) => ("Store".to_owned(), self.details_page(group)),
             (Tab::Store, None) => ("Store".to_owned(), self.store_page()),
             (Tab::Permissions, _) => ("Permissions".to_owned(), self.permissions_page()),
             (Tab::Tweaks, _) => ("Tweaks".to_owned(), self.tweaks_page()),
-            (Tab::System, _) => ("System".to_owned(), self.system_page()),
+            (Tab::System, _) => {
+                let page = self.system_page();
+                if status.is_empty() {
+                    status = page.status;
+                }
+                (page.title, page.blocks)
+            }
         };
-        let status = self.status.clone();
+        // The pages within the tab that lead here, for the rail.
+        let trail = match (self.tab, self.store.detail, &self.system) {
+            (Tab::System, _, Some(snapshot)) => system::trail(snapshot, &self.system_view),
+            (Tab::Store, Some(group), _) => self
+                .store
+                .groups
+                .get(group)
+                .map(|group| vec![group.name.clone()])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         if let Some(screen) = self.screen.as_mut() {
             screen.set_status(&status);
             screen.set_page(self.tab as usize, &title, &blocks, keep.as_ref());
+            screen.set_trail(&trail);
         }
     }
 
@@ -998,19 +1051,61 @@ impl Ui {
         blocks
     }
 
-    fn system_page(&mut self) -> Vec<Block<Action>> {
-        match &self.tweaks {
-            Some(status) => system_page(status, self.system.as_ref()),
-            None => vec![Block::Paragraph {
-                markup: "<muted>Asking tv-blockd...</muted>".into(),
-                size: 24,
-            }],
+    fn system_page(&mut self) -> system::Page<Action> {
+        // This app is no unit: its own log is read here.
+        let own =
+            (self.system_view.screen == system::Screen::Detail(APP_ID_STR.into())).then(|| {
+                let text = fs::read_to_string(UI_LOG).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                json!({"log": lines[lines.len().saturating_sub(30)..].join("\n"),
+                   "log_path": UI_LOG})
+            });
+        let unit = self
+            .unit
+            .as_ref()
+            .filter(|(name, _)| self.system_view.unit() == Some(name.as_str()))
+            .map(|(_, details)| details)
+            .or(own.as_ref());
+        match &self.system {
+            Some(snapshot) => system::page(
+                snapshot,
+                unit,
+                self.tweaks.as_ref().map(|status| &status["config"]),
+                &self.system_view,
+                unix_now(),
+                Action::System,
+            ),
+            None => system::Page {
+                title: "System".into(),
+                status: String::new(),
+                blocks: vec![Block::Paragraph {
+                    markup: "<muted>Measuring...</muted>".into(),
+                    size: 24,
+                }],
+            },
         }
+    }
+
+    /// BACK on the System tab's detail pages and table: the overview, on
+    /// the row that opened them. Whether it was one of those.
+    fn system_back(&mut self) -> bool {
+        if self.tab != Tab::System {
+            return false;
+        }
+        let Some(row) = self.system_view.back() else {
+            return false;
+        };
+        self.pending_focus = Some(Action::System(row));
+        if let Some(screen) = self.screen.as_mut() {
+            screen.fresh_page();
+        }
+        self.render();
+        true
     }
 
     fn tweaks_page(&mut self) -> Vec<Block<Action>> {
         match &self.tweaks {
-            Some(status) => tweak_page(status, self.patch.as_ref()),
+            Some(status) => tweak_page(status, self.patch.as_ref(), self.system.as_ref()),
             None => vec![Block::Paragraph {
                 markup: "<muted>Asking tv-blockd...</muted>".into(),
                 size: 24,
@@ -1020,6 +1115,7 @@ impl Ui {
 
     fn switch_tab(&mut self, tab: Tab) {
         self.store.detail = None;
+        self.system_view.reset();
         self.status.clear();
         self.tab = tab;
         match tab {
@@ -1028,6 +1124,7 @@ impl Ui {
                 self.load_tweaks(Service::Block, None, None);
                 self.load_tweaks(Service::Patch, None, None);
             }
+            // The System tab's groups carry tv-blockd's switches.
             Tab::System => self.load_tweaks(Service::Block, None, None),
             Tab::Store => {}
         }
@@ -1049,8 +1146,16 @@ impl Ui {
                     self.switch_tab(tab);
                 }
             }
-            ScreenEvent::Back { in_rail: true } => self.exit_now(),
+            ScreenEvent::Back { in_rail: true } => {
+                // A detail page with nothing to focus leaves focus on the rail.
+                if !self.system_back() {
+                    self.exit_now();
+                }
+            }
             ScreenEvent::Back { in_rail: false } => {
+                if self.system_back() {
+                    return;
+                }
                 if self.tab == Tab::Store && self.store.detail.is_some() {
                     self.store.detail = None;
                     self.pending_focus = self.store.list_key.take().map(Action::Details);
@@ -1143,6 +1248,26 @@ impl Ui {
                 self.refresh_grants();
             }
             Action::Tweak(key) => self.apply_tweak(&key),
+            Action::System(system::Action::Tweak(key)) => self.apply_tweak(&key),
+            Action::System(action) => {
+                self.system_view.act(&action);
+                if SystemView::opens(&action) {
+                    if let Some(screen) = self.screen.as_mut() {
+                        screen.fresh_page();
+                    }
+                }
+                if let system::Action::Open(key) = &action {
+                    if key.ends_with(".service") {
+                        let (jobs, unit) = (self.jobs_tx.clone(), key.clone());
+                        spawn(move || {
+                            let _ = jobs.send(Job::Unit(unit.clone(), unit_call(&unit)));
+                        });
+                    }
+                }
+                if !matches!(action, system::Action::Process(_)) {
+                    self.render();
+                }
+            }
             Action::SdbHost => {
                 let host = self
                     .access
@@ -1327,10 +1452,19 @@ fn state_text(app: &App, state: &State) -> String {
     }
 }
 
-/// The Tweaks page from tv-blockd's and tv-patchd's `status`.
-fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
+/// The Tweaks page from tv-blockd's and tv-patchd's `status`, with what
+/// each option's processes use from tv-blockd's `system` snapshot.
+fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> Vec<Block<Action>> {
     let config = &status["config"];
     let report = &status["report"];
+    let usage = |key: &str| {
+        system.map_or(String::new(), |system| {
+            format!(
+                " \u{00b7} {}",
+                system::tweak_usage(config, system, key, unix_now())
+            )
+        })
+    };
     let switch = |key: &str, title: &str, subtitle: &str, on: bool| {
         let mut row = Row::text(title, subtitle);
         row.controls.push(Control::Switch {
@@ -1426,18 +1560,27 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
         switch(
             "telemetry",
             "Stop telemetry services",
-            "Samsung's log, crash and analytics services, again after every boot",
+            &format!(
+                "Samsung's log, crash and analytics services, again after every boot{}",
+                usage("telemetry")
+            ),
             config["telemetry"] == true,
         ),
     ]));
-    let running = |key: &str| report["services"][key].as_array().map_or(0, Vec::len);
+    let running = |key: &str| match system {
+        Some(_) => usage(key),
+        None => format!(
+            " \u{00b7} {} running",
+            report["services"][key].as_array().map_or(0, Vec::len)
+        ),
+    };
     blocks.push(Block::Section("Background services".into()));
     blocks.push(Block::Rows(vec![
         switch(
             "airplay",
             "Turn off the AirPlay receiver",
             &format!(
-                "Frees memory; iPhones and Macs can no longer cast to the TV \u{00b7} {} running",
+                "Frees memory; iPhones and Macs can no longer cast to the TV{}",
                 running("airplay")
             ),
             config["airplay"] == true,
@@ -1446,7 +1589,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
             "multiview_preload",
             "Don't preload Multi View",
             &format!(
-                "Frees memory; Multi View starts a little slower the first time \u{00b7} {} running",
+                "Frees memory; Multi View starts a little slower the first time{}",
                 running("multiview_preload")
             ),
             config["multiview_preload"] == true,
@@ -1454,7 +1597,10 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
         switch(
             "app_preload",
             "Don't preload streaming apps",
-            "Frees memory; YouTube, Netflix, Prime Video and Apple TV start a little slower",
+            &format!(
+                "Frees memory; YouTube, Netflix, Prime Video and Apple TV start a little slower{}",
+                usage("app_preload")
+            ),
             config["app_preload"] == true,
         ),
     ]));
@@ -1484,7 +1630,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
         let mut row = switch(
             key,
             title,
-            &format!("Permanent \u{00b7} {what} \u{00b7} {state}"),
+            &format!("Permanent \u{00b7} {what} \u{00b7} {state}{}", usage(key)),
             config[key] == true,
         );
         row.dim = missing(key);
@@ -1506,7 +1652,14 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
             "Disable targeted ads",
             "Samsung's ad-targeting service",
         ),
+        permanent(
+            "disable_voice",
+            "Turn off voice and Bixby",
+            "frees memory; the microphone button stops working",
+        ),
     ]));
+    // Home: tv-patchd's Custom Home (when it answers), then tv-blockd's.
+    let mut home = Vec::new();
     if let Some(patch) = patch {
         let on = patch["config"]["tizentube"] == true;
         let version = patch["script"]["version"].as_str().unwrap_or("?");
@@ -1540,14 +1693,24 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
             update,
         ]));
         let custom = patch["config"]["custom_home"] == true;
-        blocks.push(Block::Section("Home".into()));
-        blocks.push(Block::Rows(vec![switch(
+        home.push(switch(
             "patch:custom_home",
             "Custom Home",
             "The Home key opens the dock over what is playing: apps, Up for inputs, Down for Settings",
             custom,
-        )]));
+        ));
     }
+    home.push(switch(
+        "home_preload",
+        "Don't preload Samsung Home",
+        &format!(
+            "Frees memory; Samsung Home opens a little slower{}",
+            usage("home_preload")
+        ),
+        config["home_preload"] == true,
+    ));
+    blocks.push(Block::Section("Home".into()));
+    blocks.push(Block::Rows(home));
     let mut undo = Row::text(
         "Undo all changes",
         "Everything above back as it was, permanent changes included",
@@ -1559,151 +1722,6 @@ fn tweak_page(status: &Value, patch: Option<&Value>) -> Vec<Block<Action>> {
     });
     blocks.push(Block::Section("Reset".into()));
     blocks.push(Block::Rows(vec![undo]));
-    blocks
-}
-
-/// The System tab from tv-blockd's `status`.
-/// The System tab from tv-blockd's `status` and `system` snapshot.
-fn system_page(status: &Value, system: Option<&Value>) -> Vec<Block<Action>> {
-    let config = &status["config"];
-    let mb = |kb: &Value| format!("{} MB", (kb.as_u64().unwrap_or(0) + 512) / 1024);
-    let mut blocks = Vec::new();
-    let options = system.map_or(&Value::Null, |system| &system["options"]);
-    let usage = |key: &str| {
-        let option = &options[key];
-        if option["processes"].as_u64().unwrap_or(0) > 0 {
-            format!(
-                "{} running: {} + {} swap, {}% CPU",
-                option["processes"],
-                mb(&option["rss_kb"]),
-                mb(&option["swap_kb"]),
-                option["cpu"]
-            )
-        } else if option["freed"].is_object() {
-            let freed = &option["freed"];
-            format!(
-                "stopped; freed {} + {} swap {}",
-                mb(&freed["rss_kb"]),
-                mb(&freed["swap_kb"]),
-                ago(freed["at"].as_i64().unwrap_or(0))
-            )
-        } else if system.is_some() && config[key] == true {
-            "stopped (not measured yet)".into()
-        } else if system.is_some() {
-            "nothing running".into()
-        } else {
-            "measuring...".into()
-        }
-    };
-    match system {
-        Some(system) => {
-            let used = |total: &str, free: &str| {
-                system[total]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .saturating_sub(system[free].as_u64().unwrap_or(0))
-            };
-            let gb = |kb: u64| format!("{:.1}", kb as f64 / 1_048_576.0);
-            let kbs = |key: &str| format!("{:.0}", system[key].as_f64().unwrap_or(0.0));
-            blocks.push(Block::Tiles(vec![
-                (
-                    format!("{}%", system["cpu"]),
-                    format!(
-                        "CPU \u{00b7} load {}",
-                        system["load"].as_str().unwrap_or("?")
-                    ),
-                ),
-                (
-                    format!(
-                        "{} / {} GB",
-                        gb(used("mem_total_kb", "mem_available_kb")),
-                        gb(system["mem_total_kb"].as_u64().unwrap_or(0))
-                    ),
-                    "memory in use".into(),
-                ),
-                (
-                    format!(
-                        "{} / {} MB",
-                        used("swap_total_kb", "swap_free_kb") / 1024,
-                        system["swap_total_kb"].as_u64().unwrap_or(0) / 1024
-                    ),
-                    "swap in use".into(),
-                ),
-                (
-                    system["gpu"]
-                        .as_u64()
-                        .map_or("?".into(), |gpu| format!("{gpu}%")),
-                    "GPU".into(),
-                ),
-            ]));
-            blocks.push(Block::Paragraph {
-                markup: format!(
-                    "<muted>{} cores{} \u{00b7} storage {} KB/s read, {} KB/s written \u{00b7} swap {} KB/s in, {} KB/s out \u{00b7} {} processes</muted>",
-                    system["cores"],
-                    match system["npu_per_s"].as_f64() {
-                        None => String::new(),
-                        Some(0.0) => " \u{00b7} NPU idle".into(),
-                        Some(rate) => format!(" \u{00b7} NPU active, {rate:.0} interrupts/s"),
-                    },
-                    kbs("disk_read_kbs"),
-                    kbs("disk_write_kbs"),
-                    kbs("swap_in_kbs"),
-                    kbs("swap_out_kbs"),
-                    system["processes"]
-                ),
-                size: 22,
-            });
-        }
-        None => blocks.push(Block::Paragraph {
-            markup: "<muted>Measuring...</muted>".into(),
-            size: 24,
-        }),
-    }
-    let switch = |key: &str, title: &str| {
-        let mut row = Row::text(title, usage(key));
-        row.controls.push(Control::Switch {
-            on: config[key] == true,
-            action: Action::Tweak(key.into()),
-        });
-        row
-    };
-    blocks.push(Block::Section("What the tweaks save".into()));
-    blocks.push(Block::Rows(vec![
-        switch("telemetry", "Stop telemetry services"),
-        switch("airplay", "Turn off the AirPlay receiver"),
-        switch("multiview_preload", "Don't preload Multi View"),
-        switch("app_preload", "Don't preload streaming apps"),
-        switch("disable_hbbtv", "Disable HbbTV (permanent)"),
-        switch("disable_acr", "Disable ACR (permanent)"),
-        switch("disable_ads", "Disable targeted ads (permanent)"),
-    ]));
-    if let Some(system) = system {
-        let list = |key: &str| {
-            let lines: Vec<String> = system[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|process| {
-                    format!(
-                        "<b>{}</b>  <muted>{}% CPU \u{00b7} {} + {} swap \u{00b7} pid {}</muted>",
-                        escape(&shorten(process["name"].as_str().unwrap_or("?"), 48, false)),
-                        process["cpu"],
-                        mb(&process["rss_kb"]),
-                        mb(&process["swap_kb"]),
-                        process["pid"]
-                    )
-                })
-                .collect();
-            Block::Paragraph {
-                markup: lines.join("<br/>"),
-                size: 22,
-            }
-        };
-        blocks.push(Block::Section("Busiest now".into()));
-        blocks.push(list("top_cpu"));
-        blocks.push(Block::Section("Largest in memory".into()));
-        blocks.push(list("top_memory"));
-    }
     blocks
 }
 
@@ -1797,16 +1815,6 @@ fn access_blocks(access: &Value, address: &str) -> Vec<Block<Action>> {
     blocks
 }
 
-/// "3 min ago" for a unix time.
-fn ago(at: i64) -> String {
-    match (unix_now() - at).max(0) {
-        0..60 => "just now".into(),
-        seconds @ 60..3600 => format!("{} min ago", seconds / 60),
-        seconds @ 3600..86_400 => format!("{} h ago", seconds / 3600),
-        seconds => format!("{} d ago", seconds / 86_400),
-    }
-}
-
 fn or_unknown(error: &str) -> &str {
     if error.is_empty() {
         "unknown"
@@ -1885,6 +1893,22 @@ fn access_call(mut request: Value) -> Result<Value, String> {
 }
 
 /// One-shot broker request on its own connection (blocks; worker threads).
+/// tv-blockd's `unit` details of `unit`.
+fn unit_call(unit: &str) -> Result<Value, String> {
+    let bytes = tv_proto::call(BLOCKD_SOCKET, &json!({"method": "unit", "unit": unit}))
+        .map_err(|error| format!("Could not reach tv-blockd: {error}"))?;
+    let response: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("tv-blockd sent bad JSON: {error}"))?;
+    if response["status"] == "ok" {
+        Ok(response["unit"].clone())
+    } else {
+        Err(format!(
+            "tv-blockd: {}",
+            response["error"].as_str().unwrap_or("failed")
+        ))
+    }
+}
+
 fn broker_call(request: Value) -> Result<Value, String> {
     let bytes =
         tv_proto::call(DEFAULT_SOCKET, &request).map_err(|error| format!("tv-authd: {error}"))?;
@@ -2125,7 +2149,7 @@ unsafe extern "C" fn on_field_done(_data: *mut c_void, _object: *mut c_void, _in
 }
 
 fn main() {
-    tv_efl::log::set_path("/tmp/tvauth-ui.log");
+    tv_efl::log::set_path(UI_LOG);
     // One executable, two apps: AUL starts the dock under its own app id.
     let status = if std::env::var("AUL_APPID").as_deref() == Ok(dock::APP_ID) {
         run_dock()

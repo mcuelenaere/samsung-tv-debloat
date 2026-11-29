@@ -35,11 +35,16 @@ const COLOR_TRACK: u32 = 0x3a_42_52;
 const COLOR_FIELD: u32 = 0x23_2a_37;
 const COLOR_PILL: u32 = 0x23_2a_37;
 const COLOR_PILL_ACTIVE: u32 = 0x3b_4a_66;
+const COLOR_METER_SYSTEM: u32 = 0xff_6b_7a;
+const COLOR_METER_CACHE: u32 = 0x5d_6b_85;
 
 const RAIL_W: i32 = 320;
 const RAIL_ITEM_Y: i32 = 168;
 const RAIL_ITEM_H: i32 = 64;
 const RAIL_ITEM_GAP: i32 = 10;
+/// A line of the trail under the current tab, and the room around it.
+const TRAIL_H: i32 = 38;
+const TRAIL_GAP: i32 = 12;
 const VIEW_X: i32 = RAIL_W + 72;
 const RIGHT_PAD: i32 = 80;
 const TITLE_Y: i32 = 52;
@@ -54,6 +59,10 @@ const RING_GAP: i32 = 6;
 const RING_W: usize = 3;
 const PANEL_SLICE: i32 = 24;
 const PILL_SLICE: i32 = 30;
+/// Meter bars: a pill this high, with ends this wide, so short bars keep
+/// their shape (the big pill's 30 px ends would squash them).
+const BAR_H: i32 = 14;
+const BAR_SLICE: i32 = BAR_H / 2;
 /// Every motion closes this share of its remaining distance per second
 /// (exponentially): quick, then settling without overshoot.
 const SPEED: f64 = 18.0;
@@ -75,6 +84,7 @@ pub enum Event<A> {
 struct Art {
     panel: Vec<u32>,
     pill: Vec<u32>,
+    bar: Vec<u32>,
     ring: Vec<u32>,
     knob: Vec<u32>,
     /// Opaque outside rounded corners: laid over an icon in the colour
@@ -104,6 +114,15 @@ impl Art {
             pill: pixels::panel(
                 pill_side,
                 PILL_SLICE as f32 - 2.0,
+                0xff_ff_ff,
+                1.0,
+                0.0,
+                0,
+                0.0,
+            ),
+            bar: pixels::panel(
+                (2 * BAR_SLICE + 1) as usize,
+                BAR_SLICE as f32 - 0.5,
                 0xff_ff_ff,
                 1.0,
                 0.0,
@@ -166,11 +185,20 @@ pub struct Screen<A> {
     art: Art,
     background: Obj,
     rail_labels: Vec<Obj>,
+    /// The pages within the current tab that lead to this one (the tab's
+    /// own page not included), shown under its rail item.
+    trail: Vec<String>,
+    trail_labels: Vec<Obj>,
+    /// "Press BACK to return to …" at the rail's foot while deep in a tab.
+    back_hint: [Obj; 2],
     rail_pill: Obj,
     rail_ring: Obj,
     title: Obj,
     status: Obj,
     clip: Obj,
+    /// Clips the parts below the page's pinned top (all of them on a page
+    /// without a table).
+    scroll_clip: Obj,
     ring: Obj,
     highlight: Obj,
     accent: Obj,
@@ -181,6 +209,12 @@ pub struct Screen<A> {
     in_rail: bool,
     focus: usize,
     scroll: Glide,
+    /// Down went past the last focusable part, so the page scrolls on its
+    /// own (to text below it) until Up brings the focus back into view.
+    free_scroll: bool,
+    /// The next page is another page of the same tab (a detail page, or
+    /// back from one): it starts like a new tab, fading in at the top.
+    fresh: bool,
     ring_box: [Glide; 4],
     ring_alpha: Glide,
     highlight_alpha: Glide,
@@ -240,6 +274,12 @@ impl<A: Clone + PartialEq> Screen<A> {
         app_title.move_to(48, TITLE_Y + 6);
         let mut title = Obj::new(kit::text(evas, FONT, 48, "", false));
         title.tint(premultiplied(COLOR_TEXT, 255));
+        let back_hint = [0, 1].map(|_| {
+            let mut hint = Obj::new(kit::text(evas, FONT_REGULAR, 21, "", false));
+            evas_object_text_ellipsis_set(hint.raw, 0.0);
+            hint.tint(premultiplied(COLOR_MUTED, 255));
+            hint
+        });
         let mut status = Obj::new(kit::text(evas, FONT_REGULAR, 24, "", false));
         status.tint(premultiplied(COLOR_MUTED, 255));
         evas_object_text_ellipsis_set(status.raw, 1.0);
@@ -250,6 +290,8 @@ impl<A: Clone + PartialEq> Screen<A> {
             w: width - VIEW_X + 2 * RING_GAP,
             h: height - VIEW_TOP + 2 * RING_GAP,
         });
+        let scroll_clip = rect(0xff_ff_ff);
+        evas_object_clip_set(scroll_clip.raw, clip.raw);
         let mut highlight = rect(0xff_ff_ff);
         highlight.tint([0; 4]);
         let mut accent = rect(COLOR_ACCENT);
@@ -271,11 +313,15 @@ impl<A: Clone + PartialEq> Screen<A> {
             art,
             background,
             rail_labels: Vec::new(),
+            trail: Vec::new(),
+            trail_labels: Vec::new(),
+            back_hint,
             rail_pill,
             rail_ring,
             title,
             status,
             clip,
+            scroll_clip,
             ring,
             highlight,
             accent,
@@ -284,12 +330,15 @@ impl<A: Clone + PartialEq> Screen<A> {
                 parts: Vec::new(),
                 focusables: Vec::new(),
                 height: 0,
+                pinned: 0,
             },
             tabs: Vec::new(),
             tab: 0,
             in_rail: true,
             focus: 0,
             scroll: Glide::default(),
+            free_scroll: false,
+            fresh: false,
             ring_box: [Glide::default(); 4],
             ring_alpha: Glide::default(),
             highlight_alpha: Glide::default(),
@@ -334,6 +383,71 @@ impl<A: Clone + PartialEq> Screen<A> {
         self.apply();
     }
 
+    /// The pages within the current tab that lead to the page on screen,
+    /// outermost first (none on a tab's own page). The rail shows them under
+    /// the tab, and where BACK goes.
+    pub fn set_trail(&mut self, trail: &[String]) {
+        if self.trail == trail {
+            return;
+        }
+        for label in self.trail_labels.drain(..) {
+            label.delete();
+        }
+        self.trail = trail.to_vec();
+        let last = trail.len().saturating_sub(1);
+        for (index, crumb) in trail.iter().enumerate() {
+            let text = format!("\u{203a} {crumb}");
+            let mut label =
+                Obj::new(unsafe { kit::text(self.evas, FONT_REGULAR, 22, &text, false) });
+            unsafe { evas_object_text_ellipsis_set(label.raw, 0.0) };
+            label.tint(premultiplied(
+                if index == last {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                255,
+            ));
+            self.trail_labels.push(label);
+        }
+        let parent = match trail.len() {
+            0 => String::new(),
+            1 => self
+                .tabs
+                .get(self.tab)
+                .map_or(String::new(), |tab| tab.0.clone()),
+            count => trail[count - 2].clone(),
+        };
+        let (first, second) = if trail.is_empty() {
+            (String::new(), String::new())
+        } else {
+            ("Press BACK to return to".to_owned(), parent)
+        };
+        for (hint, text) in self.back_hint.iter_mut().zip([&first, &second]) {
+            unsafe { kit::set_text_value(hint.raw, text) };
+            // The ellipsis is worked out on resize, not on a text change:
+            // shrink it so apply()'s place() resizes it back.
+            hint.place(Bounds {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            });
+        }
+        self.apply();
+    }
+
+    /// Where rail item `index` sits: below the current tab's trail if it
+    /// comes after that tab.
+    fn tab_y(&self, index: usize) -> i32 {
+        let below = if index > self.tab {
+            self.trail.len() as i32 * TRAIL_H + TRAIL_GAP
+        } else {
+            0
+        };
+        rail_item_y(index) + if self.trail.is_empty() { 0 } else { below }
+    }
+
     pub fn set_status(&mut self, text: &str) {
         unsafe {
             kit::set_text_value(self.status.raw, text);
@@ -346,7 +460,7 @@ impl<A: Clone + PartialEq> Screen<A> {
     /// the part with action `keep` if there is one. A new tab fades in from
     /// the top of the page; the same tab keeps its scroll position.
     pub fn set_page(&mut self, tab: usize, title: &str, blocks: &[Block<A>], keep: Option<&A>) {
-        let new_tab = tab != self.tab;
+        let new_tab = tab != self.tab || std::mem::take(&mut self.fresh);
         self.tab = tab;
         unsafe { kit::set_text_value(self.title.raw, title) };
         let layout = page::layout(blocks, self.view_width(), &*self);
@@ -389,6 +503,7 @@ impl<A: Clone + PartialEq> Screen<A> {
         self.layout = layout;
         if new_tab {
             self.presence = 0.0;
+            self.free_scroll = false;
             self.scroll.jump(0.0);
             self.pill_y.target = rail_item_y(tab) as f32;
         }
@@ -415,6 +530,11 @@ impl<A: Clone + PartialEq> Screen<A> {
             .focusables
             .get(self.focus)
             .map(|focusable| &focusable.action)
+    }
+
+    /// Makes the next [`Screen::set_page`] start like a new tab.
+    pub fn fresh_page(&mut self) {
+        self.fresh = true;
     }
 
     pub fn focus_rail(&mut self) {
@@ -472,12 +592,55 @@ impl<A: Clone + PartialEq> Screen<A> {
             "XF86Back" | "Escape" | "BackSpace" => return Event::Back { in_rail: false },
             _ => return Event::None,
         };
+        let step = ((self.view_height() - self.layout.pinned) / 2) as f32;
+        let max = (self.layout.height - self.view_height()).max(0) as f32;
+        if direction == Direction::Up && self.free_scroll {
+            let wanted = self
+                .layout
+                .focusables
+                .get(self.focus)
+                .map_or(0.0, |focusable| {
+                    self.scroll_for(focusable.rect, self.scroll.target as i32, true)
+                });
+            self.scroll.target = (self.scroll.target - step).max(wanted);
+            self.free_scroll = self.scroll.target > wanted;
+            return Event::None;
+        }
         match page::neighbor(&self.layout.focusables, self.focus, direction) {
-            Some(next) => self.focus = next,
+            Some(next) => {
+                self.focus = next;
+                self.free_scroll = false;
+            }
             None if direction == Direction::Left => self.in_rail = true,
+            None if direction == Direction::Down && self.scroll.target < max => {
+                self.free_scroll = true;
+                self.scroll.target = (self.scroll.target + step).min(max);
+            }
             None => {}
         }
         Event::None
+    }
+
+    /// The scroll position that shows `rect`, starting from `current`.
+    fn scroll_for(&self, rect: Rect, current: i32, keep_scroll: bool) -> f32 {
+        // Only what is below the pinned top scrolls, in the room under it.
+        let pinned = self.layout.pinned;
+        if rect.y >= pinned {
+            page::scroll_to(
+                Rect {
+                    y: rect.y - pinned,
+                    ..rect
+                },
+                current,
+                self.view_height() - pinned,
+                self.layout.height - pinned,
+                SCROLL_MARGIN.min(page::TABLE_ROW_H),
+            ) as f32
+        } else if pinned == 0 || !keep_scroll {
+            0.0
+        } else {
+            current as f32
+        }
     }
 
     /// Points the ring, highlight, scroll and rail at the current focus.
@@ -500,13 +663,9 @@ impl<A: Clone + PartialEq> Screen<A> {
         } else {
             0
         };
-        self.scroll.target = page::scroll_to(
-            rect,
-            current,
-            self.view_height(),
-            self.layout.height,
-            SCROLL_MARGIN,
-        ) as f32;
+        if !self.free_scroll {
+            self.scroll.target = self.scroll_for(rect, current, keep_scroll);
+        }
         let grown = if whole_row {
             rect
         } else {
@@ -566,20 +725,31 @@ impl<A: Clone + PartialEq> Screen<A> {
         let alpha = (eased * 255.0).round() as i32;
         self.clip.tint([alpha; 4]);
         let scroll = self.scroll.now.round() as i32;
+        let pinned = self.layout.pinned;
         let (top, bottom) = (
             scroll - CULL_MARGIN,
             scroll + self.view_height() + CULL_MARGIN,
         );
+        // A page without pinned parts keeps room for rings at its top.
+        let clip_top = VIEW_TOP + pinned - if pinned == 0 { 2 * RING_GAP } else { 0 };
+        self.scroll_clip.place(Bounds {
+            x: VIEW_X - 2 * RING_GAP,
+            y: clip_top,
+            w: self.width - VIEW_X + 2 * RING_GAP,
+            h: self.height - clip_top,
+        });
         let mut created = false;
         for index in 0..self.parts.len() {
             let rect = self.parts[index].rect;
-            let visible = rect.y + rect.h >= top && rect.y <= bottom;
+            let fixed = rect.y < pinned;
+            let visible = fixed || (rect.y + rect.h >= top && rect.y <= bottom);
             if visible && !self.parts[index].created {
                 self.create(index);
                 created = true;
             }
             let part = &mut self.parts[index];
-            let (x, y) = (VIEW_X + rect.x, VIEW_TOP + rect.y - scroll + rise);
+            let shift = if fixed { 0 } else { scroll };
+            let (x, y) = (VIEW_X + rect.x, VIEW_TOP + rect.y - shift + rise);
             for (object, offset) in &mut part.objects {
                 object.set_visible(visible);
                 if visible {
@@ -599,17 +769,19 @@ impl<A: Clone + PartialEq> Screen<A> {
             }
         }
         let [x, y, w, h] = self.ring_box.map(|glide| glide.now.round() as i32);
-        let (x, y) = (VIEW_X + x, VIEW_TOP + y - scroll + rise);
+        let shift = if y < pinned { 0 } else { scroll };
+        let (x, y) = (VIEW_X + x, VIEW_TOP + y - shift + rise);
         self.ring.place(Bounds { x, y, w, h });
         self.ring.tint([self.ring_alpha.now.round() as i32; 4]);
         self.highlight.place(Bounds { x, y, w, h });
         let glow = (self.highlight_alpha.now * 0.07).round() as i32;
         self.highlight.tint([glow; 4]);
+        let inset = (h / 5).min(18);
         self.accent.place(Bounds {
             x,
-            y: y + 18,
+            y: y + inset,
             w: 5,
-            h: (h - 36).max(0),
+            h: (h - 2 * inset).max(0),
         });
         self.accent.tint(premultiplied(
             COLOR_ACCENT,
@@ -639,7 +811,27 @@ impl<A: Clone + PartialEq> Screen<A> {
             h: pill.h + 2 * RING_GAP,
         });
         self.rail_ring.tint([if self.in_rail { 255 } else { 0 }; 4]);
+        let tab_ys: Vec<i32> = (0..self.rail_labels.len()).map(|i| self.tab_y(i)).collect();
+        let trail_top = rail_item_y(self.tab) + RAIL_ITEM_H + TRAIL_GAP / 2;
+        for (index, label) in self.trail_labels.iter_mut().enumerate() {
+            let x = 72 + 16 * index as i32;
+            label.place(Bounds {
+                x,
+                y: trail_top + index as i32 * TRAIL_H,
+                w: RAIL_W - x - 24,
+                h: 30,
+            });
+        }
+        for (line, hint) in self.back_hint.iter_mut().enumerate() {
+            hint.place(Bounds {
+                x: 48,
+                y: self.height - 108 + line as i32 * 32,
+                w: RAIL_W - 72,
+                h: 30,
+            });
+        }
         for (index, label) in self.rail_labels.iter_mut().enumerate() {
+            label.move_to(72, tab_ys[index] + 14);
             let on = self.tabs.get(index).is_some_and(|tab| tab.1);
             let alpha = if index == self.tab {
                 255
@@ -872,6 +1064,87 @@ impl<A: Clone + PartialEq> Screen<A> {
                     evas_object_show(block);
                     objects.push((Obj::new(block), at(0, 0, w, h)));
                 }
+                Part::Meter(meter) => {
+                    // The bar takes what the label and the value leave.
+                    let middle = |size: i32| (h - size * 5 / 4) / 2;
+                    let name = label(FONT, 22, &meter.label, COLOR_TEXT, 255);
+                    let name_w = kit::advance(name.raw).min(w / 3);
+                    objects.push((name, at(0, middle(22), name_w, 30)));
+                    let text = label(FONT_REGULAR, 22, &meter.text, COLOR_TEXT, 255);
+                    let text_w = kit::advance(text.raw).min(w / 2);
+                    let bar_x = name_w.max(56) + 16;
+                    let bar_w = (w - bar_x - text_w - 16).max(0);
+                    let bar = |color: u32| {
+                        let mut object = Obj::new(sliced(evas, &self.art.bar, BAR_SLICE));
+                        object.tint(premultiplied(color, 255));
+                        object
+                    };
+                    let bar_h = BAR_H;
+                    let bar_y = (h - bar_h) / 2;
+                    objects.push((bar(COLOR_TRACK), at(bar_x, bar_y, bar_w, bar_h)));
+                    // Each segment is a bar from the start to its end, the
+                    // longest first, so later ones lie over earlier ones.
+                    let mut end = 0.0;
+                    let mut bars = Vec::new();
+                    for (fraction, tone) in &meter.segments {
+                        end += fraction.clamp(0.0, 1.0);
+                        bars.push((end.min(1.0), *tone));
+                    }
+                    for (end, tone) in bars.into_iter().rev() {
+                        if end < 0.005 {
+                            continue;
+                        }
+                        let color = match tone {
+                            Tone::Primary => COLOR_ACCENT,
+                            Tone::Danger => COLOR_METER_SYSTEM,
+                            Tone::Normal => COLOR_METER_CACHE,
+                        };
+                        let width = ((bar_w as f32 * end) as i32).max(bar_h);
+                        objects.push((bar(color), at(bar_x, bar_y, width, bar_h)));
+                    }
+                    objects.push((text, at(w - text_w, middle(22), text_w, 30)));
+                }
+                Part::Chevron => {
+                    let mark = label(FONT, 36, "\u{203a}", COLOR_MUTED, 255);
+                    let width = kit::advance(mark.raw);
+                    objects.push((mark, at(w - width, (h - 45) / 2, width, 46)));
+                }
+                Part::Cells {
+                    cells,
+                    header,
+                    dim,
+                    warn,
+                } => {
+                    let size = page::TABLE_SIZE - if *header { 2 } else { 0 };
+                    let alpha = if *dim { 120 } else { 255 };
+                    for cell in cells {
+                        let (font, color) = if *header {
+                            (FONT, COLOR_MUTED)
+                        } else if *warn {
+                            (FONT_REGULAR, COLOR_DANGER_TEXT)
+                        } else if cell.muted {
+                            (FONT_REGULAR, COLOR_MUTED)
+                        } else {
+                            (FONT_REGULAR, COLOR_TEXT)
+                        };
+                        let text = label(font, size, &cell.text, color, alpha);
+                        if cell.muted {
+                            // Descriptions read from the start: cut the end.
+                            evas_object_text_ellipsis_set(text.raw, 0.0);
+                        }
+                        let width = kit::advance(text.raw).min(cell.w);
+                        let x = if cell.right {
+                            cell.x + cell.w - width
+                        } else {
+                            cell.x
+                        };
+                        let top = (h - size * 5 / 4) / 2;
+                        objects.push((
+                            text,
+                            at(x, top, if cell.right { width } else { cell.w }, size + 8),
+                        ));
+                    }
+                }
                 Part::Field { text, placeholder } => {
                     objects.push((pill(COLOR_FIELD), at(0, 0, w, h)));
                     let (value, color) = if text.is_empty() {
@@ -886,8 +1159,13 @@ impl<A: Clone + PartialEq> Screen<A> {
                 }
             }
             let is_card = matches!(part, Part::Card);
+            let clip = if rect.y < self.layout.pinned {
+                self.clip.raw
+            } else {
+                self.scroll_clip.raw
+            };
             for (object, _) in &objects {
-                evas_object_clip_set(object.raw, self.clip.raw);
+                evas_object_clip_set(object.raw, clip);
                 if is_card {
                     // Cards go under everything else of the page.
                     evas_object_lower(object.raw);

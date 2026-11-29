@@ -56,6 +56,23 @@ const PRELOADED: &[(&str, &str)] = &[
 /// The argv entry of an app launched with `launch_mode=backgroundAtStartup`
 /// (an encoded bundle entry, identical for every app).
 const BACKGROUND_AT_STARTUP: &[u8] = b"UwAAAAEEAAAvAAAAaHR0cDovL3NhbXN1bmcuY29tL2FwcGNvbnRyb2wvZGF0YS9sYXVuY2hfbW9kZQAUAAAAYmFja2dyb3VuZEF0U3RhcnR1cAA=";
+/// `/usr/bin/launch_root_app.sh` starts `get_root_app`'s answer in the
+/// background at every boot: `db/appfw/home_appid` (Samsung Home), or
+/// nothing ("NULL") while this is 0. Root writes it; nothing on the TV
+/// wrote it back over a reboot (tested 2026-11-29). `home_preload` keeps it at 0.
+const ROOT_COLD_BOOT_KEY: &str = "db/appfw/is_root_cold_boot";
+/// Samsung Home and its pages (package = app id). The pages start at boot
+/// even without Home (art-app starts the Art page, a root helper the
+/// sidebar; Home also starts the Media page). `home_preload`
+/// closes them once none has been on screen for `HOME_GRACE`; nothing
+/// starts them again until Home is opened, which starts its pages too.
+const HOME_APPS: &[&str] = &[
+    "com.samsung.tv.csfs",
+    "com.samsung.tv.home.sidebar",
+    "com.samsung.tv.home.media",
+    "com.samsung.tv.home.art",
+];
+const HOME_GRACE: Duration = Duration::from_secs(60);
 /// Samsung services an option stops, for as long as it is on: their units
 /// are runtime-masked (gone at the next boot) and stopped, their processes
 /// killed and their apps closed. Switching the option off unmasks the units
@@ -96,6 +113,13 @@ const SERVICES: &[Services] = &[
             "mirroring-recognition-manager.service",
             "kpi-logging.service",
             "devicetracker.service",
+            // Hardware early-warning and KPI events; other programs only
+            // write its `db/sp-kpi/*` counters, nothing calls it.
+            "org.tizen.tv.sp-kpi.service",
+            // Collects dumps and logs and uploads them; abnormal_user_behavior
+            // (Requires= it) records "unusual use" sessions for it.
+            "abnormal_user_behavior.service",
+            "issue_report_agent.service",
         ],
         processes: &["EdgeScraper", "contents-ott-detector"],
         apps: &[],
@@ -125,14 +149,19 @@ const SERVICES: &[Services] = &[
 /// Permanent options: service apps that amd restarts, disabled in pkgmgr's
 /// database with `pkgcmd -D --global`. That outlives a reboot and tv-blockd,
 /// so `Changes::disabled` records each app tv-blockd disabled; switching the
-/// option off enables and starts exactly those. Apps missing on a TV are
-/// skipped.
+/// option off enables exactly those and runs `start`. Apps missing on a TV
+/// are skipped.
 struct Disable {
     key: &'static str,
     apps: &'static [&'static str],
     /// Closed once after the disable (nothing starts them again).
     close: &'static [&'static str],
+    /// Commands that start the apps again after they are enabled, the way
+    /// the TV starts them at boot.
+    start: &'static [&'static [&'static str]],
 }
+
+const APP_LAUNCHER: &str = "/usr/bin/app_launcher";
 
 const DISABLES: &[Disable] = &[
     Disable {
@@ -140,16 +169,57 @@ const DISABLES: &[Disable] = &[
         key: "disable_hbbtv",
         apps: &["org.tizen.hbbtv-service"],
         close: &["org.tizen.hbbtv"],
+        start: &[&[APP_LAUNCHER, "-s", "org.tizen.hbbtv-service"]],
     },
     Disable {
         key: "disable_acr",
         apps: &["com.samsung.tv.acr"],
         close: &[],
+        start: &[&[APP_LAUNCHER, "-s", "com.samsung.tv.acr"]],
     },
     Disable {
         key: "disable_ads",
         apps: &["com.samsung.tv.targeted-ad-service"],
         close: &[],
+        start: &[&[APP_LAUNCHER, "-s", "com.samsung.tv.targeted-ad-service"]],
+    },
+    Disable {
+        // Closing these does not hold: amd restarts the auto-restart ones,
+        // starts the on-boot ones at every boot, and tvctx-manager relaunches
+        // voice-app the moment it stops ("voice-app.recovery" in
+        // /etc/tvctx-manager/appctx-config.json). A disabled app is refused
+        // by amd, whoever asks. Text to speech (Voice Guide) stays.
+        key: "disable_voice",
+        apps: &[
+            "org.tizen.voice-app",
+            "org.tizen.voice-client",
+            "com.samsung.tv.vif",
+            "org.tizen.multi-assistant-service",
+            "com.samsung.tv.bixbycapsuleviewer",
+            "com.samsung.tv.bixby-prov",
+            "com.samsung.tv.farfieldvoice",
+            "com.samsung.tv.ondevice-voice",
+            "com.samsung.tv.action-planner-service",
+        ],
+        close: &[],
+        // The on-boot ones, then voice-app's preload and the far-field
+        // service through their units (whose conditions skip TVs without a
+        // far-field microphone). voice-client and the Bixby viewer are
+        // started on demand.
+        start: &[
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.vif"],
+            &[APP_LAUNCHER, "-s", "org.tizen.multi-assistant-service"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.action-planner-service"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.bixby-prov"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.ondevice-voice"],
+            &[
+                "/usr/bin/systemctl",
+                "restart",
+                "--no-block",
+                "org.tizen.voice-app.service",
+                "com.samsung.tv.farfieldvoice.service",
+            ],
+        ],
     },
 ];
 
@@ -255,6 +325,9 @@ struct Changes {
     /// value, the lock outlives a reboot.
     #[serde(default)]
     preload_write_privilege: Option<String>,
+    /// `db/appfw/is_root_cold_boot` before tv-blockd first set it to 0.
+    #[serde(default)]
+    root_cold_boot: Option<i32>,
     /// Brake files (and directories made for them), in creation order.
     #[serde(default)]
     created: Vec<String>,
@@ -321,6 +394,10 @@ struct Daemon {
     /// watch began): never closed.
     shown: std::collections::BTreeSet<i32>,
     watching: bool,
+    /// When Samsung Home (or a page) was last on screen, started or closed.
+    home_seen: Option<Instant>,
+    /// Home's processes at the last look, to notice new ones.
+    home_pids: std::collections::BTreeSet<i32>,
 }
 
 pub fn main() {
@@ -346,6 +423,8 @@ fn run() -> io::Result<()> {
         [] => {}
         ["status"] => return client(json!({"method": "status"})),
         ["undo"] => return client(json!({"method": "undo"})),
+        ["system"] => return client(json!({"method": "system"})),
+        ["unit", unit] => return client(json!({"method": "unit", "unit": unit})),
         ["set", config] => {
             let config: Value = serde_json::from_str(config)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -357,6 +436,8 @@ fn run() -> io::Result<()> {
                  \x20      tv-blockd status     print config and last reconcile\n\
                  \x20      tv-blockd set JSON   replace the whole config\n\
                  \x20      tv-blockd undo       switch everything off and restore what it changed\n\
+                 \x20      tv-blockd system     print the System tab's snapshot\n\
+                 \x20      tv-blockd unit NAME  print one service's details\n\
                  config: {CONFIG}; control socket: {SOCKET}"
             );
             return Ok(());
@@ -394,6 +475,8 @@ fn run() -> io::Result<()> {
         sampled: None,
         shown: Default::default(),
         watching: false,
+        home_seen: None,
+        home_pids: Default::default(),
     };
 
     let _ = fs::remove_file(SOCKET);
@@ -416,6 +499,9 @@ fn run() -> io::Result<()> {
             daemon.close_preloads();
         } else {
             daemon.watching = false;
+        }
+        if daemon.config.home_preload {
+            daemon.close_home();
         }
         if wait_readable(&listener, timeout) {
             if let Ok((stream, _)) = listener.accept() {
@@ -483,6 +569,7 @@ impl Daemon {
         let response = match request["method"].as_str() {
             Some("status") => self.status(),
             Some("system") => self.system(),
+            Some("unit") => unit(request["unit"].as_str().unwrap_or_default()),
             Some("set") => match serde_json::from_value::<Config>(request["config"].clone()) {
                 Ok(config) => match config.validate() {
                     Ok(()) => {
@@ -502,9 +589,11 @@ impl Daemon {
                     airplay: false,
                     multiview_preload: false,
                     app_preload: false,
+                    home_preload: false,
                     disable_hbbtv: false,
                     disable_acr: false,
                     disable_ads: false,
+                    disable_voice: false,
                     ..self.config.clone()
                 };
                 self.apply(config)
@@ -556,6 +645,7 @@ impl Daemon {
         self.reconcile_otn(&mut report);
         self.reconcile_preload(&mut report);
         self.lock_preload(&mut report);
+        self.reconcile_root_boot(&mut report);
         self.reconcile_services(&mut report);
         self.reconcile_disables(&mut report);
         for error in &report.errors {
@@ -812,6 +902,82 @@ impl Daemon {
         self.watching = true;
     }
 
+    /// Keeps `db/appfw/is_root_cold_boot` at 0 while `home_preload` is on;
+    /// otherwise puts back the value tv-blockd found.
+    fn reconcile_root_boot(&mut self, report: &mut Report) {
+        if !self.config.home_preload {
+            let Some(original) = self.changes.root_cold_boot.take() else {
+                return;
+            };
+            match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, original) {
+                Ok(()) => {
+                    self.changes.save();
+                    log(&format!(
+                        "home preload: {ROOT_COLD_BOOT_KEY} restored to {original}"
+                    ));
+                }
+                Err(error) => {
+                    self.changes.root_cold_boot = Some(original);
+                    report.errors.push(error);
+                }
+            }
+            return;
+        }
+        match tv_tizen::vconf::get_int(ROOT_COLD_BOOT_KEY) {
+            Ok(0) => {}
+            Ok(value) => {
+                if self.changes.root_cold_boot.is_none() {
+                    self.changes.root_cold_boot = Some(value);
+                    self.changes.save();
+                }
+                match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, 0) {
+                    Ok(()) => log(&format!(
+                        "home preload: {ROOT_COLD_BOOT_KEY} was {value}, set to 0"
+                    )),
+                    Err(error) => report.errors.push(error),
+                }
+            }
+            Err(error) => report.errors.push(error),
+        }
+    }
+
+    /// Closes Home and its pages once none has been on screen or started
+    /// for `HOME_GRACE`. A launch counts as use: Home is not on screen yet
+    /// while it starts.
+    fn close_home(&mut self) {
+        let running = package_processes(|package| HOME_APPS.contains(&package));
+        let pids: std::collections::BTreeSet<i32> = running.iter().map(|(pid, _)| *pid).collect();
+        let started = !pids.is_subset(&self.home_pids);
+        self.home_pids = pids;
+        let on_screen = running.iter().any(|(pid, _)| {
+            matches!(
+                tv_tizen::app::status(*pid),
+                tv_tizen::app::STATUS_FOCUS | tv_tizen::app::STATUS_VISIBLE
+            )
+        });
+        if started || on_screen {
+            self.home_seen = Some(Instant::now());
+            return;
+        }
+        if self.home_seen.is_some_and(|at| at.elapsed() < HOME_GRACE) {
+            return;
+        }
+        let apps: std::collections::BTreeSet<&str> = running
+            .iter()
+            .map(|(_, package)| package.as_str())
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        self.measure("home_preload");
+        for app in apps {
+            close_app(app);
+            log(&format!("home_preload: closed {app}"));
+        }
+        // They take a moment to exit: don't close (and measure) them twice.
+        self.home_seen = Some(Instant::now());
+    }
+
     /// Removes the brake files tv-blockd made under `prefix`, newest first;
     /// directories go only if empty.
     fn remove_created(&mut self, prefix: &str) {
@@ -942,6 +1108,7 @@ impl Daemon {
             }
             let wanted = self.config.service(disable.key);
             let mut closed = false;
+            let mut enabled = false;
             for app in present {
                 let disabled = states[app];
                 let ours = self.changes.disabled.iter().any(|known| known == app);
@@ -965,14 +1132,18 @@ impl Daemon {
                             states.insert(app.to_owned(), false);
                             self.changes.disabled.retain(|known| known != app);
                             self.changes.save();
-                            let _ = Command::new("/usr/bin/app_launcher")
-                                .args(["-s", app])
-                                .output();
-                            log(&format!("{}: enabled and started {app}", disable.key));
+                            log(&format!("{}: enabled {app}", disable.key));
+                            enabled = true;
                         }
                         Err(error) => report.errors.push(error.to_string()),
                     }
                 }
+            }
+            if enabled {
+                for command in disable.start {
+                    let _ = Command::new(command[0]).args(&command[1..]).output();
+                }
+                log(&format!("{}: started its apps again", disable.key));
             }
             if closed {
                 for app in disable.apps.iter().chain(disable.close) {
@@ -995,8 +1166,8 @@ impl Daemon {
 /// One reading of the counters behind the System tab.
 struct Sample {
     at: Instant,
-    /// `/proc/stat`: all ticks, idle ticks.
-    cpu: (u64, u64),
+    /// `/proc/stat`: all, then each core ([`sysinfo::cpu_times`]).
+    cpu: Vec<[u64; 3]>,
     ticks: BTreeMap<i32, u64>,
     /// Sectors read and written.
     disk: (u64, u64),
@@ -1009,9 +1180,18 @@ struct Sample {
 struct Process {
     pid: i32,
     comm: String,
+    state: char,
+    ppid: i32,
     ticks: u64,
+    threads: u64,
+    /// Clock ticks after boot when it started.
+    started: u64,
     rss_kb: u64,
     swap_kb: u64,
+    /// Its systemd service, from its cgroup.
+    service: Option<String>,
+    /// Its package, from a `User::Pkg::` SMACK label.
+    package: Option<String>,
 }
 
 fn processes() -> Vec<Process> {
@@ -1022,31 +1202,29 @@ fn processes() -> Vec<Process> {
         .flatten()
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
-            let (comm, ticks) =
-                sysinfo::process_ticks(&fs::read_to_string(entry.path().join("stat")).ok()?)?;
-            let status = fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+            let path = entry.path();
+            let stat = sysinfo::process_stat(&fs::read_to_string(path.join("stat")).ok()?)?;
+            let status = fs::read_to_string(path.join("status")).unwrap_or_default();
+            let cgroup = fs::read_to_string(path.join("cgroup")).unwrap_or_default();
+            let label = fs::read_to_string(path.join("attr/current")).unwrap_or_default();
             Some(Process {
                 pid,
-                comm,
-                ticks,
+                comm: stat.comm,
+                state: stat.state,
+                ppid: stat.ppid,
+                ticks: stat.ticks,
+                threads: stat.threads,
+                started: stat.started,
                 rss_kb: sysinfo::kb(&status, "VmRSS"),
                 swap_kb: sysinfo::kb(&status, "VmSwap"),
+                service: sysinfo::cgroup_service(&cgroup).map(str::to_owned),
+                package: label
+                    .trim_end_matches(['\0', '\n'])
+                    .strip_prefix("User::Pkg::")
+                    .map(str::to_owned),
             })
         })
         .collect()
-}
-
-fn counters() -> ((u64, u64), (u64, u64), (u64, u64)) {
-    let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
-    let vmstat = read("/proc/vmstat");
-    (
-        sysinfo::cpu_ticks(&read("/proc/stat")).unwrap_or((0, 0)),
-        sysinfo::disk_sectors(&read("/proc/diskstats")),
-        (
-            sysinfo::vmstat(&vmstat, "pswpin"),
-            sysinfo::vmstat(&vmstat, "pswpout"),
-        ),
-    )
 }
 
 fn running_apps() -> Vec<(String, i32)> {
@@ -1084,10 +1262,13 @@ fn option_parts() -> Vec<Parts> {
         apps: PRELOADED.iter().map(|(_, app)| *app).collect(),
         names: &[],
     };
-    services
-        .chain(disables)
-        .chain(std::iter::once(preload))
-        .collect()
+    let home = Parts {
+        key: "home_preload",
+        units: &[],
+        apps: HOME_APPS.to_vec(),
+        names: &[],
+    };
+    services.chain(disables).chain([preload, home]).collect()
 }
 
 /// The pids of an option: its units' cgroups, its apps, its process names.
@@ -1155,19 +1336,24 @@ impl Daemon {
         self.changes.save();
     }
 
-    /// The System tab's snapshot: CPU, memory, GPU and IO, the busiest and
-    /// largest processes, and what each option's processes use now (or
-    /// freed when stopped). Rates are since the previous call, or over
-    /// half a second when that is stale.
+    /// The System tab's snapshot: CPU (each core too), memory, GPU and IO,
+    /// every process with its owner (systemd service, app, `kernel` or
+    /// `other`), the service units, and what each option's processes use
+    /// now (or freed when stopped). Rates are since the previous call, or
+    /// over half a second when that is stale.
     fn system(&mut self) -> Value {
         let take = |processes: &[Process]| {
-            let (cpu, disk, swap) = counters();
+            let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
+            let vmstat = read("/proc/vmstat");
             Sample {
                 at: Instant::now(),
-                cpu,
+                cpu: sysinfo::cpu_times(&read("/proc/stat")),
                 ticks: processes.iter().map(|p| (p.pid, p.ticks)).collect(),
-                disk,
-                swap,
+                disk: sysinfo::disk_sectors(&read("/proc/diskstats")),
+                swap: (
+                    sysinfo::vmstat(&vmstat, "pswpin"),
+                    sysinfo::vmstat(&vmstat, "pswpout"),
+                ),
                 npu: fs::read_to_string("/proc/interrupts")
                     .ok()
                     .and_then(|text| sysinfo::interrupts(&text, "triv2")),
@@ -1185,8 +1371,23 @@ impl Daemon {
         let processes = processes();
         let now = take(&processes);
         let seconds = now.at.duration_since(before.at).as_secs_f64().max(0.1);
-        let total = now.cpu.0.saturating_sub(before.cpu.0).max(1) as f64;
-        let idle = now.cpu.1.saturating_sub(before.cpu.1) as f64;
+        // Busy and system shares (percent) of the whole CPU, then each core.
+        let cores: Vec<(f64, f64)> = now
+            .cpu
+            .iter()
+            .zip(&before.cpu)
+            .map(|(now, was)| {
+                let delta = |index: usize| now[index].saturating_sub(was[index]) as f64;
+                let all = delta(0).max(1.0);
+                let tenth = |value: f64| (1000.0 * value / all).round() / 10.0;
+                (tenth(all - delta(1)), tenth(delta(2)))
+            })
+            .collect();
+        let total =
+            now.cpu
+                .first()
+                .zip(before.cpu.first())
+                .map_or(1, |(now, was)| now[0].saturating_sub(was[0]).max(1)) as f64;
         let share = |process: &Process| {
             let was = before
                 .ticks
@@ -1203,16 +1404,98 @@ impl Daemon {
             .iter()
             .map(|(app, pid)| (*pid, app.as_str()))
             .collect();
-        let entry = |process: &Process| {
-            json!({"pid": process.pid,
-                   "name": names.get(&process.pid).copied().unwrap_or(&process.comm),
-                   "cpu": (share(process) * 10.0).round() / 10.0,
-                   "rss_kb": process.rss_kb, "swap_kb": process.swap_kb})
+        let nodes: Vec<sysinfo::Node> = processes
+            .iter()
+            .map(|process| sysinfo::Node {
+                pid: process.pid,
+                ppid: process.ppid,
+                service: process.service.as_deref(),
+                app: names
+                    .get(&process.pid)
+                    .copied()
+                    .or(process.package.as_deref()),
+            })
+            .collect();
+        let owners = sysinfo::owners(&nodes);
+        // `/proc` counts in clock ticks: 250 a second on tv-living, not
+        // the usual 100.
+        // SAFETY: sysconf only reads a constant.
+        let hertz = match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
+            ticks if ticks > 0 => ticks as u64,
+            _ => 100,
         };
-        let mut by_cpu: Vec<&Process> = processes.iter().collect();
-        by_cpu.sort_by(|a, b| share(b).total_cmp(&share(a)));
-        let mut by_memory: Vec<&Process> = processes.iter().collect();
-        by_memory.sort_by_key(|p| std::cmp::Reverse(p.rss_kb + p.swap_kb));
+        let list: Vec<Value> = processes
+            .iter()
+            .map(|process| {
+                json!({"pid": process.pid, "ppid": process.ppid,
+                       "name": names.get(&process.pid).copied().unwrap_or(&process.comm),
+                       "state": process.state.to_string(),
+                       "threads": process.threads,
+                       "cpu": (share(process) * 10.0).round() / 10.0,
+                       // Seconds of CPU since it started.
+                       "time": process.ticks as f64 / hertz as f64,
+                       "started_s": process.started / hertz,
+                       "rss_kb": process.rss_kb, "swap_kb": process.swap_kb,
+                       "owner": owners.get(&process.pid)})
+            })
+            .collect();
+        let listed = sysinfo::units(&systemctl_output(&[
+            "list-units",
+            "--type=service",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--no-pager",
+        ]));
+        // Why the failed ones failed: one `systemctl show` for just those
+        // (all units at once takes seconds).
+        let failed: Vec<&str> = listed
+            .iter()
+            .filter(|(unit, active, ..)| active == "failed" && sysinfo::unit_name_ok(unit))
+            .map(|(unit, ..)| unit.as_str())
+            .collect();
+        let reasons: BTreeMap<String, BTreeMap<String, String>> = if failed.is_empty() {
+            BTreeMap::new()
+        } else {
+            let mut args = vec![
+                "show",
+                "-p",
+                "Id,Result,NRestarts,ExecMainStatus,ExecMainCode",
+                "--",
+            ];
+            args.extend(&failed);
+            sysinfo::show_properties(&systemctl_output(&args))
+                .into_iter()
+                .filter_map(|properties| Some((properties.get("Id")?.clone(), properties)))
+                .collect()
+        };
+        // The units an option that is on keeps stopped.
+        let stopped_by: BTreeMap<&str, &str> = SERVICES
+            .iter()
+            .filter(|services| self.config.service(services.key))
+            .flat_map(|services| services.units.iter().map(|unit| (*unit, services.key)))
+            .collect();
+        let units: Vec<Value> = listed
+            .iter()
+            .map(|(unit, active, sub, description)| {
+                let reason = |key: &str| reasons.get(unit).and_then(|reason| reason.get(key));
+                json!({"unit": unit, "active": active, "sub": sub, "description": description,
+                       "stopped_by": stopped_by.get(unit.as_str()),
+                       "result": reason("Result"),
+                       "restarts": reason("NRestarts").and_then(|value| value.parse::<u64>().ok()),
+                       "exit_code": reason("ExecMainCode"),
+                       "exit_status": reason("ExecMainStatus")})
+            })
+            .collect();
+        let apps: std::collections::BTreeSet<&str> = names
+            .values()
+            .copied()
+            .chain(
+                processes
+                    .iter()
+                    .filter_map(|process| process.package.as_deref()),
+            )
+            .collect();
         let options: serde_json::Map<String, Value> = option_parts()
             .iter()
             .map(|parts| {
@@ -1245,12 +1528,25 @@ impl Daemon {
             "cores": fs::read_to_string("/proc/cpuinfo")
                 .map(|text| text.lines().filter(|line| line.starts_with("processor")).count())
                 .unwrap_or(0),
-            "cpu": (1000.0 * (1.0 - idle / total)).round() / 10.0,
+            "cpu": cores.first().map_or(0.0, |core| core.0),
+            "cpu_system": cores.first().map_or(0.0, |core| core.1),
+            "cpus": cores.iter().skip(1)
+                .map(|(busy, system)| json!({"busy": busy, "system": system}))
+                .collect::<Vec<_>>(),
+            "uptime_s": fs::read_to_string("/proc/uptime").ok()
+                .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+                .map_or(0, |seconds| seconds as u64),
             "load": fs::read_to_string("/proc/loadavg")
                 .map(|text| text.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
                 .unwrap_or_default(),
             "mem_total_kb": sysinfo::kb(&meminfo, "MemTotal"),
             "mem_available_kb": sysinfo::kb(&meminfo, "MemAvailable"),
+            "mem_free_kb": sysinfo::kb(&meminfo, "MemFree"),
+            "buffers_kb": sysinfo::kb(&meminfo, "Buffers"),
+            // As htop counts cache: page cache and reclaimable slab, less
+            // shared memory (which cannot be dropped).
+            "cached_kb": (sysinfo::kb(&meminfo, "Cached") + sysinfo::kb(&meminfo, "SReclaimable"))
+                .saturating_sub(sysinfo::kb(&meminfo, "Shmem")),
             "swap_total_kb": sysinfo::kb(&meminfo, "SwapTotal"),
             "swap_free_kb": sysinfo::kb(&meminfo, "SwapFree"),
             "gpu": gpu,
@@ -1259,14 +1555,139 @@ impl Daemon {
             "disk_write_kbs": rate(now.disk.1, before.disk.1, 0.5),
             "swap_in_kbs": rate(now.swap.0, before.swap.0, 4.0),
             "swap_out_kbs": rate(now.swap.1, before.swap.1, 4.0),
-            "processes": processes.len(),
-            "top_cpu": by_cpu.iter().take(8).map(|p| entry(p)).collect::<Vec<_>>(),
-            "top_memory": by_memory.iter().take(8).map(|p| entry(p)).collect::<Vec<_>>(),
+            "processes": list,
+            "units": units,
+            "labels": app_labels(&apps),
             "options": options,
         });
         self.sampled = Some(now);
         json!({"status": "ok", "system": system})
     }
+}
+
+fn systemctl_output(args: &[&str]) -> String {
+    Command::new("/usr/bin/systemctl")
+        .args(args)
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The names apps show (`app_label`, no locale) by app id, read with the
+/// TV's sqlite3; ids that could break the query are left out.
+fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, String> {
+    let list: Vec<String> = apps
+        .iter()
+        .filter(|app| sysinfo::app_id_ok(app))
+        .map(|app| format!("'{app}'"))
+        .collect();
+    if list.is_empty() {
+        return BTreeMap::new();
+    }
+    let query = format!(
+        "SELECT app_id, app_label FROM package_app_localized_info \
+         WHERE app_locale = 'No Locale' AND app_id IN ({})",
+        list.join(",")
+    );
+    let Ok(output) = Command::new("/usr/bin/sqlite3")
+        .args(["-readonly", PKGMGR_DB, &query])
+        .output()
+    else {
+        return BTreeMap::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('|'))
+        .filter(|(_, label)| !label.trim().is_empty())
+        .map(|(app, label)| (app.to_owned(), label.trim().to_owned()))
+        .collect()
+}
+
+/// What the System tab shows of a unit, from `systemctl show`.
+const UNIT_PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,Result,\
+NRestarts,ExecMainStatus,ExecMainCode,Restart,ExecStart,FragmentPath,UnitFileState,WantedBy,\
+RequiredBy,TriggeredBy,Type";
+
+/// TV suite's daemons and their logs.
+const OWN_LOGS: &[(&str, &str)] = &[
+    ("tv-blockd.service", LOG),
+    ("tv-patchd.service", "/run/tv-suite/patchd.log"),
+    ("tv-authd.service", "/run/tv-auth/tv-authd.log"),
+    ("tv-auth-popupd.service", "/tmp/tvauth-popupd.log"),
+    // Dropbear's stderr (`-E`), via `StandardError=append:` in its unit.
+    ("dropbear.service", "/run/dropbear.log"),
+];
+
+/// A log file one of the unit's processes has open (Samsung's services
+/// that keep one write it under /tmp or /opt/var/log).
+fn open_log(unit: &str) -> Option<String> {
+    let procs = fs::read_to_string(format!(
+        "/sys/fs/cgroup/systemd/system.slice/{unit}/cgroup.procs"
+    ))
+    .ok()?;
+    procs.lines().find_map(|pid| {
+        fs::read_dir(format!("/proc/{}/fd", pid.trim()))
+            .ok()?
+            .flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
+            .filter_map(|target| target.to_str().map(str::to_owned))
+            .find(|target| sysinfo::is_log_path(target))
+    })
+}
+
+/// The last `lines` lines of `path`, read from its last 64 KiB.
+fn tail(path: &str, lines: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    Some(all[all.len().saturating_sub(lines)..].join("\n"))
+}
+
+/// One service's details for the System tab: what `systemctl show` and
+/// `systemctl cat` say and, for TV suite's own daemons, the end of their
+/// log (Samsung's services log nowhere: journald is off and their output
+/// goes to /dev/null).
+fn unit(name: &str) -> Value {
+    if !sysinfo::unit_name_ok(name) {
+        return json!({"status": "error", "error": "not a service unit name"});
+    }
+    let mut properties = sysinfo::show_properties(&systemctl_output(&[
+        "show",
+        "-p",
+        UNIT_PROPERTIES,
+        "--",
+        name,
+    ]))
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    if let Some(argv) = properties
+        .get("ExecStart")
+        .and_then(|exec| sysinfo::exec_argv(exec))
+        .map(str::to_owned)
+    {
+        properties.insert("ExecStart".into(), argv);
+    }
+    let mut file = systemctl_output(&["cat", "--", name]);
+    if let Some((end, _)) = file.char_indices().nth(16 * 1024) {
+        file.truncate(end);
+    }
+    let log_path = OWN_LOGS
+        .iter()
+        .find(|(unit, _)| *unit == name)
+        .map(|(_, path)| (*path).to_owned())
+        .or_else(|| open_log(name));
+    let log = log_path
+        .as_deref()
+        .map(|path| tail(path, 30).unwrap_or_default());
+    json!({"status": "ok",
+           "unit": {"properties": properties, "file": file, "log": log, "log_path": log_path}})
 }
 
 /// `app_disable` of each of `apps` that pkgmgr knows, read with the TV's
@@ -1533,9 +1954,9 @@ fn close_app(app: &str) {
         .output();
 }
 
-/// (pid, app) of each `PRELOADED` app process launched in the background
-/// at startup, found by its package's SMACK label and its argv.
-fn preloaded_processes() -> Vec<(i32, &'static str)> {
+/// (pid, package) of each app process whose package (from its SMACK label)
+/// `wanted` accepts.
+fn package_processes(wanted: impl Fn(&str) -> bool) -> Vec<(i32, String)> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -1545,8 +1966,19 @@ fn preloaded_processes() -> Vec<(i32, &'static str)> {
             let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
             let label = fs::read_to_string(entry.path().join("attr/current")).ok()?;
             let package = label.trim_end_matches('\0').strip_prefix("User::Pkg::")?;
+            wanted(package).then(|| (pid, package.to_owned()))
+        })
+        .collect()
+}
+
+/// (pid, app) of each `PRELOADED` app process launched in the background
+/// at startup, found by its package's SMACK label and its argv.
+fn preloaded_processes() -> Vec<(i32, &'static str)> {
+    package_processes(|package| PRELOADED.iter().any(|(known, _)| *known == package))
+        .into_iter()
+        .filter_map(|(pid, package)| {
             let (_, app) = PRELOADED.iter().find(|(known, _)| *known == package)?;
-            let argv = fs::read(entry.path().join("cmdline")).ok()?;
+            let argv = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
             argv.split(|byte| *byte == 0)
                 .any(|arg| arg == BACKGROUND_AT_STARTUP)
                 .then_some((pid, *app))

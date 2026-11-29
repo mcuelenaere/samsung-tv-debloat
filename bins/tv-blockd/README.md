@@ -26,7 +26,8 @@ Every 60 s, and right after each configuration change, it reconciles:
     `vision-data-recognition-service`, `elt-daemon`,
     `emergency-log-transmitter`, `contents-recognition-service`,
     `contents-ui-detector-service`, `mirroring-recognition-manager`,
-    `kpi-logging`, `devicetracker`; kills `EdgeScraper` and
+    `kpi-logging`, `devicetracker`, `org.tizen.tv.sp-kpi`,
+    `abnormal_user_behavior`, `issue_report_agent`; kills `EdgeScraper` and
     `contents-ott-detector`; the `/tmp/eltlaunch.cond` brake.
   - **airplay** (off): `com.samsung.tv.airplay-service(-2)` `.service` and
     `.path`; closes `com.samsung.tv.airplay-app(-2)`. iPhones and Macs can no
@@ -57,6 +58,31 @@ Every 60 s, and right after each configuration change, it reconciles:
   privilege and the value tv-blockd found. The AirPlay app has its own
   preload (the `airplay` option); the browser's boot preload is not
   covered.
+- **home preload** (`home_preload`, off): keeps Samsung Home from starting
+  at boot. `/usr/bin/launch_root_app.sh` launches `get_root_app`'s answer in
+  the background at every boot (`app_launcher -f ... entry_point
+  cold_booting __K_BG_LAUNCH enable`); `get_root_app` prints
+  `db/appfw/home_appid` (`com.samsung.tv.csfs`) unless
+  `db/appfw/is_root_cold_boot` is 0, when it prints `NULL` and the script
+  exits. tv-blockd keeps that key at 0 (buxton keeps it on disk, so it holds
+  from the start of the next boot). Home's pages still start at boot without
+  it: the Media page (`com.samsung.tv.home.media`; Home starts it too), the
+  Art page (`com.samsung.tv.home.art`, started by art-app) and the sidebar
+  (`com.samsung.tv.home.sidebar`, started by a root helper). Every 2 s
+  tv-blockd closes Home and those three (`app_launcher -t`) once none of
+  them has been on screen (amd focus or visible) or started for 60 s (Home
+  is not on screen yet while it launches). Nothing starts them again
+  (tested: Home stayed closed for 25 min; `app_launcher -S` keeps listing a
+  closed Home). Home still opens from the Home key (when Custom Home is off)
+  and the dock, and starts its pages again; each open is then a cold start
+  of a few seconds. Settings opens without Home. Home's small helper service
+  apps (preview-updater, content-tiles-provider, waapp-contents-provider,
+  ContentServiceManager) are restarted by amd and left alone. On tv-living
+  (2026-11-29) the pages used 205 MB + 15 MB swap when closed after boot,
+  and Home itself about 110 MB. Off puts back the value tv-blockd found.
+  Best with tv-patchd's Custom Home on: the Home key then opens the dock,
+  and Samsung Home only starts when asked for; the dock's copies of Home's
+  row and source caches are then refreshed only while Home runs.
 - **permanent options** (`DISABLES` in `src/daemon.rs`, all off): service
   apps that amd restarts, disabled in pkgmgr's database with
   `pkgcmd -D -t app -n <app> --global` (run with a 20 s limit). This outlives
@@ -69,6 +95,33 @@ Every 60 s, and right after each configuration change, it reconciles:
     Samsung TV Plus on this firmware.
   - **disable_acr**: `com.samsung.tv.acr`.
   - **disable_ads**: `com.samsung.tv.targeted-ad-service`.
+  - **disable_voice**: everything behind the microphone button and Bixby:
+    `org.tizen.voice-app` (the button's handler), `org.tizen.voice-client`,
+    `com.samsung.tv.vif` (voice framework), `org.tizen.multi-assistant-service`
+    (assistant choice), `com.samsung.tv.bixbycapsuleviewer` (Bixby's answers),
+    `com.samsung.tv.bixby-prov` (Bixby setup), `com.samsung.tv.farfieldvoice`
+    (the TV's own microphone), `com.samsung.tv.ondevice-voice` (offline
+    commands) and `com.samsung.tv.action-planner-service`. Closing them does
+    not hold, so this is permanent: vif, the assistant service, bixby-prov,
+    ondevice-voice and action-planner are amd on-boot and auto-restart apps
+    (amd starts a closed one again within seconds; only
+    `aul_terminate_pid_without_restart` keeps one down), and tvctx-manager
+    relaunches voice-app whenever it stops (`voice-app.recovery` in
+    `/etc/tvctx-manager/appctx-config.json`), which then starts voice-client
+    and text to speech again (tested on tv-living, 2026-11-29). systemd starts
+    voice-app's preload (`org.tizen.voice-app.service`), the assistant service
+    and, through `.path` units, the far-field and on-device services. A
+    disabled app is refused by amd whoever asks. Switching the option off
+    starts the on-boot apps and restarts `org.tizen.voice-app.service` and
+    `com.samsung.tv.farfieldvoice.service` (its conditions skip TVs without a
+    far-field microphone); voice-client and the Bixby viewer start on demand.
+    Text to speech (`org.tizen.tts-engine-vd`, Voice Guide) is left alone.
+    With it on, the remote's microphone button does nothing (no message, no
+    crash) and Home and text to speech keep running; switched off, all nine
+    come back and the button answers again (tested on tv-living,
+    2026-11-29). They took 53 MB of RSS and 31 MB of swap at the switch,
+    about 127 MB of RSS before any of it was swapped. `aifw-msf-service` and
+    `aifw-data-manager` (Samsung's AI framework) are not voice-only and stay.
 
   On tv-living the services the defaults stop took about 23 MB of RSS and
   27 MB of swap; AirPlay and the Multi View preload about 17 + 28 and
@@ -91,9 +144,6 @@ which outlived a reboot without tv-blockd. Every pass removes any such file
 or directory that `changes.json` records as tv-blockd's (on tv-living: four,
 on 2026-11-11).
 
-Not done: voice apps (Bixby and friends) are also restarting service apps,
-but which can go without breaking the remote's microphone is untested.
-
 ## Configuration
 
 `/opt/tv-suite/etc/blockd.json`, created with defaults on first start:
@@ -109,7 +159,8 @@ but which can go without breaking the remote's microphone is untested.
 | `airplay` | `false` | turn off the AirPlay receiver |
 | `multiview_preload` | `false` | don't preload Multi View |
 | `app_preload` | `false` | don't preload streaming apps |
-| `disable_hbbtv`, `disable_acr`, `disable_ads` | `false` | permanent app disables |
+| `home_preload` | `false` | don't preload Samsung Home |
+| `disable_hbbtv`, `disable_acr`, `disable_ads`, `disable_voice` | `false` | permanent app disables |
 
 ## Control
 
@@ -117,15 +168,37 @@ but which can go without breaking the remote's microphone is untested.
 `{"method":"status"}`, `{"method":"set","config":{...}}` (replaces the whole
 config) and `{"method":"undo"}`; each answers with the new status, which
 includes the `changes` record. `{"method":"system"}` answers the manager's
-System tab: CPU, memory, swap, GPU and IO rates since the previous call (or
-over half a second), the top processes by CPU and by memory, and per option
-the processes it covers (its units' cgroups under
+System tab: CPU (overall and per core, busy and system shares), memory
+(free, buffers, cache as htop counts it), swap, GPU and IO rates since the
+previous call (or over half a second), uptime, every process (pid, parent,
+state, threads, CPU share, CPU time, start time after boot, RSS, swap) with
+its owner, the running apps' labels from pkgmgr's database, the service units
+from `systemctl list-units --type=service --all` (with, for the failed ones,
+`Result`, restart count and exit from one `systemctl show`, and which option
+keeps a unit stopped), and per option the processes it covers (its units' cgroups under
 `/sys/fs/cgroup/systemd/system.slice`, its apps from `app_launcher -S`, its
 process names) with their memory and CPU. The GPU figure averages Mali's
 `dvfs_usage` (load over its last 20 ms, so one read is mostly 0), sampled
 every 25 ms by a thread that runs only while the System tab asks; the NPU
 has no load counter, so its activity is the `triv2` interrupt rate from
-`/proc/interrupts`. SSH, SDB and SSH keys are tv-authd's (`access.*` in
+`/proc/interrupts`. A process's owner is `kernel` for kernel threads, else
+the innermost `.service` on its `name=systemd` cgroup line, else its app (id
+from `app_launcher -S`, or package from a `User::Pkg::` SMACK label), else
+its parent's owner; `other` is what reaches PID 1 without one (launchpad,
+the boot scripts). Apps have no unit: launchpad starts them in `init.scope`. Times
+from `/proc` are in clock ticks, `sysconf(_SC_CLK_TCK)`: 250 a second on
+tv-living. `{"method":"unit","unit":"<name>.service"}` answers one service's
+page: selected `systemctl show` properties (the command line taken out of
+`ExecStart`), `systemctl cat` (up to 16 KiB) and the last 30 lines of its
+log: TV suite's daemons' files (tv-blockd, tv-patchd, tv-authd,
+tv-auth-popupd, and dropbear's `/run/dropbear.log`), else a `.log` file
+under /tmp, /run or /opt/var/log that one of the unit's processes has open
+(a few Samsung services keep one; the rest log nowhere: journald is off and
+their output goes to `/dev/null`). The name must be a
+`.service` unit name without options or globs. `tv-blockd system` and
+`tv-blockd unit NAME` print both from a root shell inside the unit's
+namespace.
+SSH, SDB and SSH keys are tv-authd's (`access.*` in
 `bins/tv-authd/PROTOCOL.md`), so every change to who can reach the TV is
 in its audit log. Just before an option first stops
 its processes, tv-blockd records what they used in `changes.json`

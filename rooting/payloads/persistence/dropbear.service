@@ -23,6 +23,9 @@ Type=simple
 BindReadOnlyPaths=/opt/tv-sshd:/run/opt/tv-sshd
 ExecStartPre=/bin/sh -c "{ [ -s /opt/tv-sshd/dropbear_ed25519_host_key ] || /run/opt/tv-sshd/bin/dropbearkey -t ed25519 -f /opt/tv-sshd/dropbear_ed25519_host_key; } && chmod 600 /opt/tv-sshd/dropbear_ed25519_host_key"
 ExecStart=/run/opt/tv-sshd/bin/dropbear -F -E -D /opt/tv-sshd -r /opt/tv-sshd/dropbear_ed25519_host_key -s -p 22
+# The firmware runs without journald: keep dropbear's log (-E) in /run,
+# where TV suite's System tab shows it. Gone at reboot.
+StandardError=append:/run/dropbear.log
 Restart=always
 RestartSec=2
 

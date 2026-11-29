@@ -172,6 +172,11 @@ pub struct Config {
     /// in the background at boot and power-on.
     #[serde(default)]
     pub app_preload: bool,
+    /// `db/appfw/is_root_cold_boot` kept at 0, so Samsung Home is not
+    /// started at boot, and its pages (sidebar, Media, Art) closed while
+    /// Home is off screen. Home still opens when asked for.
+    #[serde(default)]
+    pub home_preload: bool,
     /// Permanent: apps disabled in pkgmgr's database (`pkgcmd -D --global`),
     /// which outlives a reboot and tv-blockd. See `DISABLES` in the daemon.
     #[serde(default)]
@@ -180,6 +185,9 @@ pub struct Config {
     pub disable_acr: bool,
     #[serde(default)]
     pub disable_ads: bool,
+    /// Bixby, the other assistants and the microphone button's voice apps.
+    #[serde(default)]
+    pub disable_voice: bool,
 }
 
 impl Config {
@@ -190,9 +198,11 @@ impl Config {
             "airplay" => self.airplay,
             "multiview_preload" => self.multiview_preload,
             "app_preload" => self.app_preload,
+            "home_preload" => self.home_preload,
             "disable_hbbtv" => self.disable_hbbtv,
             "disable_acr" => self.disable_acr,
             "disable_ads" => self.disable_ads,
+            "disable_voice" => self.disable_voice,
             _ => false,
         }
     }
@@ -328,8 +338,14 @@ mod tests {
         assert!(config.hosts && config.otn_lock && config.telemetry);
         // The services that break features are opt-in.
         assert!(!config.airplay && !config.multiview_preload && !config.app_preload);
+        assert!(!config.home_preload);
         // Nothing permanent unless asked for.
-        assert!(!config.disable_hbbtv && !config.disable_acr && !config.disable_ads);
+        assert!(
+            !config.disable_hbbtv
+                && !config.disable_acr
+                && !config.disable_ads
+                && !config.disable_voice
+        );
         assert!(
             config.service("telemetry")
                 && !config.service("airplay")

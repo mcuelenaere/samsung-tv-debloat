@@ -134,16 +134,22 @@ running, what the Home key opens), any daemon error, then sections:
 - **Blocking**: `tv-blockd`'s host blocking switch, with each built-in host
   group as a chip under it (dimmed while blocking is off);
 - **Updates and telemetry**: the auto-update lock and telemetry;
-- **Background services**: AirPlay and the Multi View preload;
+- **Background services**: AirPlay, the Multi View and streaming app
+  preloads;
 - **Permanent changes**: **Disable HbbTV**, **Disable ACR**, **Disable
-  targeted ads**, under a warning that they outlive a reboot and TV suite;
+  targeted ads**, **Turn off voice and Bixby**, under a warning that they outlive a reboot and TV suite;
   each subtitle starts with "Permanent" and says whether the app is
   disabled, running normally, or not on this TV;
 - **YouTube** (`tv-patchd`): **TizenTube** and **Update TizenTube**;
-- **Home**: **Custom Home** (`custom_home`; the Home key opens the dock
-  below, or Samsung's Home again);
+- **Home**: **Custom Home** (`custom_home`, tv-patchd; the Home key opens the
+  dock below, or Samsung's Home again) and **Don't preload Samsung Home**
+  (`home_preload`, tv-blockd; shown even when tv-patchd does not answer);
 - **Reset**: **Undo all changes** sends `undo` to tv-blockd and tv-patchd:
   everything off, and what they changed put back.
+
+The service and permanent options add what their processes use now (memory,
+swap, CPU) or freed when tv-blockd stopped them, from tv-blockd's `system`
+request, polled every 3 s while the tab is open.
 
 Each switch or chip sends the daemon's whole edited config with `set`
 (`/run/tv-suite/blockd.sock`, `/run/tv-suite/patchd.sock`). See
@@ -151,16 +157,48 @@ Each switch or chip sends the daemon's whole edited config with `set`
 
 ### System
 
-A live view, refreshed every 3 s from tv-blockd's `system` request while the
-tab is open:
-- tiles: CPU (all cores) and load, memory and swap in use, GPU (Mali
-  `dvfs_usage`, averaged); a line with NPU activity, storage and swap IO
-  rates and the process count;
-- **What the tweaks save**: each service and permanent option with its
-  switch, and what its processes use now (memory, swap, CPU), or, once
-  stopped, what they used when tv-blockd stopped them;
-- **Busiest now** and **Largest in memory**: the top eight processes, named
-  by app id where they are apps.
+What the TV is doing, by purpose rather than by process (`src/system.rs`),
+refreshed every 3 s from tv-blockd's `system` request while the tab is open:
+- under the title: uptime and how many programs run; meters for CPU (user
+  and system) and memory (used, then cache);
+- **What's using your TV**: a row per purpose (Home screen & menus, Apps,
+  Watching TV, Art mode, Phones/casting/SmartThings, Voice & Bixby,
+  Bluetooth/USB, Network, Ads/tracking/reports, Updates, TV suite), largest
+  in memory first, each naming its biggest programs; "The system itself"
+  (what the TV needs to run, and Samsung services that do not say what they
+  are for) comes last;
+- **Advanced**: **All processes** (the htop-style table: per-core meters,
+  sort chips, every process with its owner; kernel threads behind a chip)
+  and **Services that are not running** (the ones a tweak stopped first,
+  naming it; failed ones with why in words).
+
+A purpose's page has the tweaks that switch parts of it off (AirPlay, the
+preloads (Samsung Home's under Home screen & menus), HbbTV, telemetry, ACR,
+ads, voice, auto-update; the same settings as the
+Tweaks tab), then each running program with one sentence on what it does
+and what it uses, then what TV suite keeps stopped there. A program's page
+says what it does, what it uses and whether it runs, then its details: the
+unit (or app id), what starts it, systemd's restart policy, the command,
+the unit file (OK shows it), its processes and its log when it has one. TV
+suite's daemons log to files (dropbear through `StandardError=append:`),
+this app reads its own, and some Samsung services keep a `.log` file open
+under /tmp or /opt/var/log, which tv-blockd's `unit` finds; the rest log
+nowhere (the firmware runs without journald). The page asks tv-blockd's
+`unit` when it opens and with every refresh.
+
+The rail shows the way into the tab under its item (System › Ads, tracking
+& reports › Usage statistics) and, at its foot, where BACK returns to; BACK
+goes back that way, to the row that opened each page. Down past the last row
+keeps scrolling, so text below it (a unit file) can be read.
+
+The sentences come from `src/programs.rs`, written by hand from what runs on
+tv-living. Samsung services that say nothing about themselves and are not
+documented anywhere public are listed as such rather than guessed at; what
+is not in the list falls under Apps (an app) or The system itself (a
+service).
+
+What each option's processes use is on the Tweaks switches, which poll the
+same request while that tab is open.
 
 ### Dock (`org.tvauth.home`)
 

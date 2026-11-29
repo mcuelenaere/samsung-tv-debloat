@@ -2,8 +2,9 @@
 //! (sections, status tiles, card groups of rows with switches, buttons or
 //! progress, chips, a grid of app cards, a header, paragraphs). `layout`
 //! places them, `neighbor` moves focus between the focusable parts by
-//! geometry, and `scroll_to` keeps the focused part in view. `screen.rs`
-//! turns the result into evas objects.
+//! geometry, and `scroll_to` keeps the focused part in view. A page with a
+//! table keeps everything above the table's rows in place (`pinned`) while
+//! the rows scroll. `screen.rs` turns the result into evas objects.
 
 /// Text measurements the layout needs from the renderer.
 pub trait Measure {
@@ -41,6 +42,10 @@ pub struct Row<A> {
     pub chips: Vec<Chip<A>>,
     /// Dimmed (chips of a switched-off row, inactive entries).
     pub dim: bool,
+    /// A row without controls that OK acts on: focusable as a whole.
+    pub open: Option<A>,
+    /// Draw a "›": OK opens something.
+    pub chevron: bool,
 }
 
 impl<A> Row<A> {
@@ -52,6 +57,25 @@ impl<A> Row<A> {
             controls: Vec::new(),
             chips: Vec::new(),
             dim: false,
+            open: None,
+            chevron: false,
+        }
+    }
+
+    /// A row that OK opens (`action`), with a "›".
+    pub fn link(title: impl Into<String>, subtitle: impl Into<String>, action: A) -> Self {
+        Self {
+            open: Some(action),
+            chevron: true,
+            ..Self::text(title, subtitle)
+        }
+    }
+
+    /// A row focus can rest on, for `action`, without a "›".
+    pub fn item(title: impl Into<String>, subtitle: impl Into<String>, action: A) -> Self {
+        Self {
+            open: Some(action),
+            ..Self::text(title, subtitle)
         }
     }
 }
@@ -71,6 +95,44 @@ pub struct Card<A> {
     /// A short highlighted note ("Update", "installed").
     pub badge: Option<String>,
     pub action: A,
+}
+
+/// A bar of stacked shares: `segments` are fractions of the whole, drawn
+/// one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meter {
+    pub label: String,
+    pub segments: Vec<(f32, Tone)>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub title: String,
+    /// 0: whatever is left.
+    pub width: i32,
+    pub right: bool,
+    pub muted: bool,
+}
+
+impl Column {
+    pub fn new(title: &str, width: i32, right: bool) -> Self {
+        Self {
+            title: title.into(),
+            width,
+            right,
+            muted: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRow<A> {
+    pub cells: Vec<String>,
+    pub action: A,
+    pub dim: bool,
+    /// Drawn in the warning colour (a failed unit).
+    pub warn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +159,17 @@ pub enum Block<A> {
     Toolbar {
         field: (String, String, A),
         buttons: Vec<(String, A)>,
+    },
+    /// Meters, `columns` to a line.
+    Meters {
+        columns: i32,
+        meters: Vec<Meter>,
+    },
+    /// A header line, then a focusable line per row. Everything above the
+    /// rows stays in place; the rows scroll under it. At most one per page.
+    Table {
+        columns: Vec<Column>,
+        rows: Vec<TableRow<A>>,
     },
 }
 
@@ -170,6 +243,26 @@ pub enum Part {
         text: String,
         placeholder: String,
     },
+    Meter(Meter),
+    /// The "›" of a row that opens.
+    Chevron,
+    /// A table line; `header` for the column titles.
+    Cells {
+        cells: Vec<Cell>,
+        header: bool,
+        dim: bool,
+        warn: bool,
+    },
+}
+
+/// A table cell, in its line's coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub text: String,
+    pub x: i32,
+    pub w: i32,
+    pub right: bool,
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,6 +285,8 @@ pub struct Layout<A> {
     pub parts: Vec<Placed>,
     pub focusables: Vec<Focusable<A>>,
     pub height: i32,
+    /// Parts above this stay in place; the rest scrolls below it.
+    pub pinned: i32,
 }
 
 // ---- Metrics, in pixels at 1920x1080 ----
@@ -221,6 +316,13 @@ pub const CARD_ICON: i32 = 112;
 pub const HEADER_ICON: i32 = 176;
 pub const BLOCK_GAP: i32 = 12;
 pub const FIELD_W: i32 = 560;
+pub const CHEVRON_W: i32 = 24;
+pub const METER_H: i32 = 36;
+pub const METER_GAP: i32 = 24;
+pub const TABLE_ROW_H: i32 = 40;
+pub const TABLE_SIZE: i32 = 22;
+pub const TABLE_PAD_X: i32 = 20;
+pub const CELL_GAP: i32 = 20;
 
 pub fn initials(title: &str) -> String {
     title
@@ -241,6 +343,7 @@ pub fn layout<A: Clone>(blocks: &[Block<A>], width: i32, measure: &dyn Measure) 
         parts: Vec::new(),
         focusables: Vec::new(),
         height: 0,
+        pinned: 0,
     };
     let mut y = 0;
     let place = |out: &mut Layout<A>, part: Part, rect: Rect| out.parts.push(Placed { part, rect });
@@ -448,6 +551,83 @@ pub fn layout<A: Clone>(blocks: &[Block<A>], width: i32, measure: &dyn Measure) 
                 }
                 y += BUTTON_H + 8;
             }
+            Block::Meters { columns, meters } => {
+                let columns = (*columns).max(1);
+                let meter_w = (width - METER_GAP * (columns - 1)) / columns;
+                for (index, meter) in meters.iter().enumerate() {
+                    let (column, line) = (index as i32 % columns, index as i32 / columns);
+                    let rect = Rect {
+                        x: column * (meter_w + METER_GAP),
+                        y: y + line * METER_H,
+                        w: meter_w,
+                        h: METER_H,
+                    };
+                    place(&mut out, Part::Meter(meter.clone()), rect);
+                }
+                y += (meters.len() as i32 + columns - 1) / columns * METER_H;
+            }
+            Block::Table { columns, rows } => {
+                let line = |out: &mut Layout<A>, cells: Vec<String>, y, header, dim, warn| {
+                    let mut x = TABLE_PAD_X;
+                    let cells = columns
+                        .iter()
+                        .zip(cells)
+                        .map(|(column, text)| {
+                            let w = if column.width > 0 {
+                                column.width
+                            } else {
+                                (width - TABLE_PAD_X - x).max(0)
+                            };
+                            let cell = Cell {
+                                text,
+                                x,
+                                w,
+                                right: column.right,
+                                muted: column.muted,
+                            };
+                            x += w + CELL_GAP;
+                            cell
+                        })
+                        .collect();
+                    let rect = Rect {
+                        x: 0,
+                        y,
+                        w: width,
+                        h: TABLE_ROW_H,
+                    };
+                    let part = Part::Cells {
+                        cells,
+                        header,
+                        dim,
+                        warn,
+                    };
+                    out.parts.push(Placed { part, rect });
+                    rect
+                };
+                let titles = columns.iter().map(|column| column.title.clone()).collect();
+                line(&mut out, titles, y, true, false, false);
+                y += TABLE_ROW_H;
+                place(
+                    &mut out,
+                    Part::Divider,
+                    Rect {
+                        x: 0,
+                        y: y - 1,
+                        w: width,
+                        h: 1,
+                    },
+                );
+                out.pinned = y;
+                for row in rows {
+                    let rect = line(&mut out, row.cells.clone(), y, false, row.dim, row.warn);
+                    out.focusables.push(Focusable {
+                        rect,
+                        action: row.action.clone(),
+                        whole_row: true,
+                    });
+                    y += TABLE_ROW_H;
+                }
+            }
         }
     }
     out.height = y;
@@ -528,6 +708,20 @@ fn layout_row<A: Clone>(
         right -= w + BUTTON_GAP;
     }
     focusables.reverse();
+    let link = row.open.as_ref().filter(|_| row.controls.is_empty());
+    if link.is_some() && row.chevron {
+        let rect = Rect {
+            x: right - CHEVRON_W,
+            y,
+            w: CHEVRON_W,
+            h: ROW_H,
+        };
+        out.parts.push(Placed {
+            part: Part::Chevron,
+            rect,
+        });
+        right -= CHEVRON_W + BUTTON_GAP;
+    }
     let text = Part::Text {
         title: row.title.clone(),
         subtitle: row.subtitle.clone(),
@@ -543,6 +737,18 @@ fn layout_row<A: Clone>(
             h: ROW_H - 28,
         },
     });
+    if let Some(action) = link {
+        out.focusables.push(Focusable {
+            rect: Rect {
+                x: 0,
+                y,
+                w: width,
+                h: ROW_H,
+            },
+            action: action.clone(),
+            whole_row: true,
+        });
+    }
     if switch_row {
         if let [Control::Switch { action, .. }] = row.controls.as_slice() {
             out.focusables.push(Focusable {
@@ -861,6 +1067,92 @@ mod tests {
         // Never past the end.
         assert_eq!(scroll_to(Rect { y: 2950, ..rect }, 0, 600, 3000, 40), 2400);
         assert_eq!(scroll_to(Rect { y: 0, ..rect }, 300, 600, 3000, 40), 0);
+    }
+
+    #[test]
+    fn a_table_pins_what_is_above_its_rows() {
+        let chips = vec![Chip {
+            label: "by CPU".into(),
+            on: true,
+            action: 100,
+        }];
+        let rows = (0..30)
+            .map(|i| TableRow {
+                cells: vec![i.to_string(), "name".into()],
+                action: i,
+                dim: false,
+                warn: false,
+            })
+            .collect();
+        let page = vec![
+            Block::Meters {
+                columns: 4,
+                meters: vec![
+                    Meter {
+                        label: "CPU0".into(),
+                        segments: vec![(0.5, Tone::Primary)],
+                        text: "50%".into(),
+                    };
+                    6
+                ],
+            },
+            Block::Chips(chips),
+            Block::Table {
+                columns: vec![Column::new("PID", 90, true), Column::new("NAME", 0, false)],
+                rows,
+            },
+        ];
+        let layout = layout(&page, 1400, &Fixed);
+        // Two lines of meters, the chips, then the header.
+        let header_y = 2 * METER_H + BLOCK_GAP + CHIP_H + BLOCK_GAP;
+        assert_eq!(layout.pinned, header_y + TABLE_ROW_H);
+        assert_eq!(layout.height, layout.pinned + 30 * TABLE_ROW_H);
+        let f = &layout.focusables;
+        assert_eq!(f[1].rect.y, layout.pinned);
+        assert!(f[1].whole_row);
+        // The last column takes the rest of the line.
+        let Some(Part::Cells {
+            cells,
+            header: true,
+            ..
+        }) = layout
+            .parts
+            .iter()
+            .map(|placed| &placed.part)
+            .find(|part| matches!(part, Part::Cells { .. }))
+        else {
+            panic!("no header");
+        };
+        assert_eq!(cells[1].x, TABLE_PAD_X + 90 + CELL_GAP);
+        assert_eq!(cells[1].x + cells[1].w, 1400 - TABLE_PAD_X);
+        // Down from the chips lands on the first row; Up from it returns.
+        assert_eq!(neighbor(f, 0, Direction::Down), Some(1));
+        assert_eq!(neighbor(f, 1, Direction::Up), Some(0));
+        assert_eq!(neighbor(f, 5, Direction::Down), Some(6));
+    }
+
+    #[test]
+    fn link_rows_focus_whole_and_plain_rows_do_not() {
+        let page = vec![Block::Rows(vec![
+            Row::link("tv-blockd", "4 MB", 7u32),
+            Row::text("Command", "/usr/bin/x"),
+            Row::link("avocd", "11 MB", 8),
+            Row::item("avocd", "pid 490", 9),
+        ])];
+        let layout = layout(&page, 1400, &Fixed);
+        let actions: Vec<u32> = layout.focusables.iter().map(|f| f.action).collect();
+        assert_eq!(actions, [7, 8, 9]);
+        assert!(layout
+            .focusables
+            .iter()
+            .all(|f| f.whole_row && f.rect.w == 1400));
+        let chevrons = layout
+            .parts
+            .iter()
+            .filter(|p| p.part == Part::Chevron)
+            .count();
+        assert_eq!(chevrons, 2);
+        assert_eq!(neighbor(&layout.focusables, 0, Direction::Down), Some(1));
     }
 
     #[test]

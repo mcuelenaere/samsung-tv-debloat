@@ -213,7 +213,7 @@ Bluetooth framework stack (`bluetooth-frwk`, `ble`, `bt.connectionmanager`, …)
 | 7678 | `remote-server` | remote control |
 | 7100 | `muse-server` | VD media/UI server |
 | 36669 | `spotifyd` | Spotify Connect (lightweight node service) |
-| 15500 | `acm-service` | — |
+| 15500 | `acm-service` | Wi-Fi speakers (see samsung-services.md) |
 | **22** | **dropbear** | **← our SSH; see [Dropbear setup](../third_party/dropbear/README.md)** |
 
 Media pipeline: `media-server`, `mediacontroller`, `pulseaudio`,
@@ -230,7 +230,7 @@ manager + MSF service), `contents-recognition-service`,
 
 **TV core**
 `tvs_deamon`/`tvs_lite`/`tvs-ht` (TV service), `tvctx-manager`, `source-service`,
-`hdmicec-service` (HDMI-CEC), `tvtimer-manager`, `p2p-asm` (TV viewer),
+`hdmicec-service` (HDMI-CEC), `tvtimer-manager`, `p2p-asm` (Screen Mirroring listener; its unit wrongly says "Start TV viewer"),
 `sealayer`, `register-tv/-av/-device`.
 
 **Samsung services / telemetry**

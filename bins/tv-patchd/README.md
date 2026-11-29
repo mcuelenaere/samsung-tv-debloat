@@ -102,7 +102,9 @@ While Custom Home is on, tv-patchd also mirrors Samsung Home's row
 `/run/tv-suite/home-row` and `home-sources` (`0644`, SMACK
 `User::App::Shared`). Only Home's own label may read the originals; the dock
 reads the copies. A thread re-copies them 300 ms after Home rewrites one
-(inotify), and every pass checks them. Off or `undo` deletes them. See
+(inotify), and every pass checks them. Off or `undo` deletes them. With
+tv-blockd's `home_preload` on, Home's Media page runs only after Home was
+opened, so the caches (and the copies) keep their last contents until then. See
 `docs/tv-launcher-plan.md`.
 
 ## TV suite's webappservice row
