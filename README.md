@@ -1,12 +1,145 @@
 # Samsung TV debloat & root suite
 
-Tools for Samsung Tizen 6.5 TVs (ARMv7, PontusM). The roadmap is
-[`docs/rust-tv-suite-plan.md`](docs/rust-tv-suite-plan.md); setup and package
-planning lives in
+Roots a 2022 Samsung Tizen TV (PontusM: QN90B, S95B and siblings) from your
+computer in one command and installs a small suite of on-TV services:
+
+- **tv-blockd** turns off Samsung's ads, tracking, telemetry and firmware
+  updates ([details](bins/tv-blockd/README.md)).
+- **tv-patchd** runs TizenTube (ad blocking, SponsorBlock, ...) inside the stock
+  YouTube app ([details](bins/tv-patchd/README.md)).
+- **TV suite**, an app on the TV that manages installed packages, root
+  permission grants and SSH keys ([details](bins/tv-auth-ui/README.md)).
+- **SSH** as root on port 22 (Dropbear), with key-only login.
+- **tv-authd**, a root broker that asks you on screen before any app gets root
+  ([details](bins/tv-authd/README.md)).
+
+Everything comes back by itself after a reboot.
+
+> [!WARNING]
+> This uses a kernel exploit to get root on your TV and changes how it boots.
+> There is no one-click uninstall, and a factory reset may not remove every
+> change. You use this at your own risk. Your warranty probably does not cover
+> the result.
+
+## Supported TVs
+
+Root only works on firmware the exploit has been checked against. Each release
+bundle targets **one exact firmware build**, named in its release notes, and
+`tv setup` refuses to run on any other build.
+
+| Firmware build               | Status   |
+| ---------------------------- | -------- |
+| `T-PTMDEUC-REL-202602250226` | tested; the v0.0.1 bundle targets this |
+| `T-PTMAKUC-REL-202310071804` | tested; build your own bundle (see [Setup bundle](#setup-bundle)) |
+| other `T-PTM…` builds        | untested; `tv root --check` reports `compatible-untested`, and you need a bundle built for that exact build |
+
+The TV's Settings menu only shows a shortened version number. Step 4 below
+prints the full build ID.
+
+If Vetro is installed, uninstall it first. Its blocker and tv-blockd fight
+over `/etc/hosts`.
+
+## Quick start
+
+### 1. Download
+
+From the [latest release](https://github.com/mcuelenaere/samsung-tv-debloat/releases/latest),
+download the archive for your computer and extract it:
+
+| Computer              | Archive                              |
+| --------------------- | ------------------------------------ |
+| macOS (Apple Silicon) | `tv-suite-<version>-macos-arm64.tar.gz` |
+| Linux (x86_64)        | `tv-suite-<version>-linux-x86_64.tar.gz` |
+| Windows (x86_64)      | `tv-suite-<version>-windows-x86_64.zip` |
+
+The folder contains `tv`, its helpers `tv-root` and `tv-setup`, and
+`tv-setup-bundle/`, which holds what gets installed on the TV. Keep them
+together, and run every command below from inside that folder. On Windows,
+type `.\tv.exe` wherever this guide says `./tv`.
+
+> v0.0.1 shipped the files separately. If that is what you downloaded, rename
+> them to `tv`, `tv-root` and `tv-setup` (keep `.exe` on Windows), put them in
+> one folder, and add `--bundle setup-bundle` to the `tv setup` command.
+
+On macOS, the binaries are not notarized, so clear the download quarantine
+first:
+
+```bash
+xattr -dr com.apple.quarantine .
+```
+
+### 2. Find the TV's IP address
+
+Settings → General → Network → Network Status → IP Settings. Give the TV a
+fixed address in your router if you can. The examples below use
+`192.168.1.50`.
+
+### 3. Turn on Developer Mode
+
+1. On the TV, open **Apps**.
+2. Type `1` `2` `3` `4` `5` on the remote (use the on-screen number pad if the
+   remote has no digits).
+3. Switch **Developer mode** to **On**, and enter **your computer's** IP
+   address as the Host PC IP.
+4. Restart the TV: hold the remote's power button until the Samsung logo
+   appears.
+
+The TV only accepts connections from that host IP. During setup it also opens
+a connection back to your computer, so allow incoming connections if your
+firewall asks (macOS, Windows Defender, Little Snitch, ...).
+
+### 4. Check compatibility
+
+This only reads information and changes nothing:
+
+```bash
+./tv root 192.168.1.50 --check
+```
+
+Look at the `Build:` line. For `tv setup` to work it must match the firmware
+named in the release notes.
+
+### 5. Install
+
+```bash
+./tv setup 192.168.1.50 --key ~/.ssh/id_ed25519.pub
+```
+
+`--key` is optional. It authorizes that public key for root SSH. Setup takes
+up to a few minutes and ends with `setup=ok`. Re-running it is how you update.
+It leaves unchanged components alone and is meant to keep your settings, grants
+and keys.
+
+### 6. Use it
+
+- Open **TV suite** from the TV's app list.
+- `ssh root@192.168.1.50`, if you passed `--key`.
+- To add another SSH key later, run `./tv ssh-key add 192.168.1.50 <key.pub>`
+  and accept the fingerprint prompt on the TV.
+
+You can turn Developer Mode off afterwards. `tv setup` and `tv ssh-key add` go
+through Developer Mode, so turn it back on when you need them.
+
+## Troubleshooting
+
+| Message | What to do |
+| ------- | ---------- |
+| `TV did not connect to the callback within the deadline` | A firewall blocked the TV's connection back to your computer, or the Developer Mode Host PC IP isn't this computer's current IP. |
+| connection refused / timeout on port 26101 | Developer Mode is off, the TV wasn't restarted after you turned it on, or the IP is wrong. |
+| `setup bundle targets X, TV reports Y` | The release bundle was built for a different firmware. See [Supported TVs](#supported-tvs). |
+| `busy: ...` | Another `tv root` / `tv setup` run against this TV is in progress on this computer. |
+| `helper tv-setup was not found` | `tv-setup` isn't next to `tv` (or v0.0.1 files weren't renamed). |
+
+Add `--verbose` to `tv root` or `tv setup` to log the SDB traffic.
+
+## Development
+
+The roadmap is [`docs/rust-tv-suite-plan.md`](docs/rust-tv-suite-plan.md); setup
+and package planning lives in
 [`docs/unified-setup-and-package-management-plan.md`](docs/unified-setup-and-package-management-plan.md).
 Reverse-engineering notes live in `docs/` and `research/`.
 
-## Repository layout
+### Repository layout
 
 ```text
 bins/
@@ -51,7 +184,7 @@ dependency on it, so `cargo build` and `cargo test` still work in a checkout
 where `rooting/` is physically absent. `scripts/claude-worktree.sh` creates a
 dedicated sparse worktree that excludes only that directory.
 
-## Host checks
+### Host checks
 
 ```sh
 cargo fmt --all --check
@@ -69,7 +202,7 @@ The default members avoid linking TV libraries. `bins/tv-auth-ui`,
 `tv-auth-popupd`, `tv-efl` and `tv-tizen` still need the TV sysroot or a Linux
 host for their EFL-specific targets.
 
-## Using `tv`
+### Building `tv` from source
 
 ```sh
 cargo build --release -p tv
@@ -88,7 +221,7 @@ together; a sparse checkout simply omits the rooting ones.
 `/home/owner/share/tmp/sdk_tools/ssh-key.pub`. Nothing is authorized until the
 user accepts the fingerprint prompt on the TV.
 
-## TV builds
+### TV builds
 
 TV builds run in pinned Rust 1.89 containers through `toolchain/cross-build.sh`:
 
@@ -105,7 +238,7 @@ toolchain/cross-build.sh gnueabi build --locked --release -p tv-tizen --example 
 
 Unsigned ELFs only execute from `/run` (UEP); see `docs/samsung-tv-uep.md`.
 
-## Setup bundle
+### Setup bundle
 
 After the component binaries and the separately built static `tv-pkg` exist:
 
