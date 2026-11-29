@@ -164,12 +164,13 @@ pub struct Config {
     pub lists: Vec<String>,
     /// Keep Samsung's firmware update stack off: its vconf switches at 0, its
     /// units runtime-masked and its tmpfs markers removed (see
-    /// [`crate::update`]). It is also a service option (`SERVICES` in the
-    /// daemon), so the units are masked, stopped and restored like the others.
+    /// [`crate::update`]). It is also a service option
+    /// ([`crate::services::SERVICES`]), so the units are masked, stopped and
+    /// restored like the others.
     #[serde(default = "yes")]
     pub otn_lock: bool,
     /// Samsung's telemetry units stopped and runtime-masked (see
-    /// `SERVICES` in the daemon).
+    /// [`crate::services::SERVICES`]).
     #[serde(default = "yes")]
     pub telemetry: bool,
     /// The AirPlay receiver stopped and runtime-masked.

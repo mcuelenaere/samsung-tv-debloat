@@ -278,6 +278,27 @@ tv-blockd undo
 
 Log: `/run/tv-suite/blockd.log` (one line per pass and per change).
 
+## Early-boot policy
+
+After each reconcile tv-blockd writes `/opt/tv-suite/etc/early-policy` (root,
+0600, fsynced, rewritten only when it changes). It holds one `mask <unit>`
+line for every unit of every service option that is on. It is the same
+`SERVICES` table (`src/services.rs`) the daemon masks at runtime, so there is
+no second unit list.
+
+`tv-early-init` reads it before systemd's initial transaction, but only on a
+boot where the XKB hook is armed (`docs/early-boot-migration-plan.md`). On
+other boots the file is unused.
+
+The policy has no early form of brakes. `/tmp/eltlaunch.cond` gates only
+`emergency-log-transmitter.service`, which the same option already masks.
+`/tmp` is also a tmpfs that systemd mounts later, so a file written there
+before systemd would be hidden anyway.
+
+On a boot where those masks were applied, switching an option off unmasks its
+units at once. Units it never let start are not started then: they return at
+the next boot or when something activates them.
+
 ## Build and install
 
 ```sh

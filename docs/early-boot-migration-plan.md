@@ -3,12 +3,12 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phases 1 and 2 done (2026-11-29). The `dlogutil.service` early
-mask was verified on the TV, including `daemon-reexec`. The cache input is
-stock again (one-shot disarm), so a normal boot installs no early masks.
-`/opt/tv-suite/etc/early-policy` still holds the pilot entry but is used
-only when the cache is armed. Phase 3 has not started. No further TV
-mutation or reboot is approved by this document.**
+Status: **Phases 1 and 2 done on the TV (2026-11-29). Phase 3's offline
+part is done: tv-blockd generates the policy. The new tv-blockd is not
+deployed, and Phase 3 has not been tested on the TV. The cache input is stock
+(one-shot disarm), so a normal boot installs no early masks.
+`/opt/tv-suite/etc/early-policy` still holds the Phase 2 pilot entry. No
+further TV mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
 
@@ -345,6 +345,45 @@ lists, stop processes, or launch apps.
 
 `tv-blockd` retains UI toggles, undo, vconf restoration, pkgmgr disables,
 AMD/preload handling, status, and runtime drift reconciliation.
+
+### Phase 3 implementation (offline, 2026-11-29)
+
+- `SERVICES` moved from `daemon.rs` to the host-testable
+  `tv_blockd::services`. `early_policy(&Config)` emits a `mask` line for each
+  unit of each service option that is on.
+- The daemon writes `/opt/tv-suite/etc/early-policy` after every reconcile
+  (0600, fsynced, atomic rename, only on change). `undo` turns every option
+  off, so the file is reduced to its header.
+- Host tests check that every generated unit passes `tv-early-init`'s parser
+  rule (one bad line fails the whole early policy open) and that the policy
+  follows the options. 17 tests pass, and the daemon type-checks for
+  `armv7-unknown-linux-gnueabi`.
+- **No wrapper change.** The only brake, `/tmp/eltlaunch.cond`, gates
+  `emergency-log-transmitter.service`, which is already in the telemetry
+  list. `/tmp` is a tmpfs that systemd mounts (`tmp.mount`), so an early
+  file there would be hidden anyway. Samsung's update markers are removed,
+  not created, so they stay with tv-blockd.
+- On the TV, `systemctl mask --runtime` on an early-masked unit returns 0,
+  and `unmask --runtime` removes the early mask. tv-blockd's on/off works
+  unchanged.
+- tv-living's current options (`otn_lock`, `telemetry`,
+  `multiview_preload`) give 40 masks. None of the 40 has a hard reverse
+  dependency: `RequiredBy`, `BoundBy` and `RequisiteOf` are all empty. The
+  only links are soft `WantedBy=` from targets, bus names and
+  `pisa-service.socket` as triggers, so an early mask cannot fail another
+  unit through a dependency.
+- Known ceiling: switching an option off after an early-masked boot unmasks
+  its units but does not start them (nothing was recorded as stopped). They
+  return at the next boot or on demand.
+
+TV test, when approved:
+1. Deploy the new tv-blockd and check that it writes the 40-mask policy.
+2. Rehearse the wrapper's test mode as label `_` against it.
+3. Arm the cache and reboot once.
+4. Check that the 40 units are `masked` with no start attempt, and that
+   `appbinary-manager` no longer hits the stop timeout.
+5. Check Home, networking, SSH, the suite, an option toggle that overlaps an
+   early mask, and `daemon-reexec`.
 
 ## Phase 4 — close the DNS window
 
