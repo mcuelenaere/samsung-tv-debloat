@@ -92,6 +92,13 @@ pub fn interrupts(text: &str, device: &str) -> Option<u64> {
     (!counts.is_empty()).then(|| counts.iter().sum())
 }
 
+/// The privilege in `buxton2ctl get-write-priv` / `get-read-priv` output:
+/// `[system] <key> - Write: '<privilege>'`.
+pub fn buxton_privilege(text: &str) -> Option<&str> {
+    let (_, rest) = text.trim().rsplit_once(": '")?;
+    rest.strip_suffix('\'')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +130,13 @@ mod tests {
                 ("org.tizen.hbbtv".into(), 26704)
             ]
         );
+        assert_eq!(
+            buxton_privilege(
+                "[system] db/was/preload_by_country - Write: \
+                 'http://tizen.org/privilege/internal/default/public'\n"
+            ),
+            Some("http://tizen.org/privilege/internal/default/public")
+        );
+        assert_eq!(buxton_privilege("Error: no such key\n"), None);
     }
 }

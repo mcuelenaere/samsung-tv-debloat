@@ -33,6 +33,29 @@ const UI_UID: u32 = 5001;
 const USERS_GID: u32 = 100;
 
 const AUTOUPDATE_KEY: &str = "db/menu/support/softwareupdate/autoupdate";
+/// webappservice (YouTube, Prime Video, Apple TV, ...) and pvodservice
+/// (Netflix) skip their boot and power-on preloads while this is "false".
+/// Samsung's app-list sync writes it back about a minute after boot and
+/// webappservice picks its preload list in the same instant, so pinning the
+/// value is not enough: its buxton write privilege is set to one no app
+/// holds (`LOCK_PRIVILEGE`; root still writes). That lives in buxton's
+/// database, so it holds from the start of every boot.
+const PRELOAD_KEY: &str = "db/was/preload_by_country";
+const LOCK_PRIVILEGE: &str = "http://tizen.org/privilege/internal/tvsuite.locked";
+/// How often the value is re-pinned and preloaded apps are looked for.
+const PIN_TICK: Duration = Duration::from_secs(2);
+/// (package, app) that those two preload on tv-living (2026-11-29). Closed
+/// when `app_preload` is switched on, and whenever one is preloaded anyway
+/// and sits in the background without having been on screen.
+const PRELOADED: &[(&str, &str)] = &[
+    ("com.samsung.tv.cobalt", "com.samsung.tv.cobalt-yt"),
+    ("org.tizen.netflix-app", "org.tizen.netflix-app"),
+    ("org.tizen.primevideo", "org.tizen.primevideo"),
+    ("com.samsung.tv.aria-video", "com.samsung.tv.aria-video"),
+];
+/// The argv entry of an app launched with `launch_mode=backgroundAtStartup`
+/// (an encoded bundle entry, identical for every app).
+const BACKGROUND_AT_STARTUP: &[u8] = b"UwAAAAEEAAAvAAAAaHR0cDovL3NhbXN1bmcuY29tL2FwcGNvbnRyb2wvZGF0YS9sYXVuY2hfbW9kZQAUAAAAYmFja2dyb3VuZEF0U3RhcnR1cAA=";
 /// Samsung services an option stops, for as long as it is on: their units
 /// are runtime-masked (gone at the next boot) and stopped, their processes
 /// killed and their apps closed. Switching the option off unmasks the units
@@ -195,6 +218,7 @@ struct Report {
     namespaces_skipped: usize,
     namespaces_failed: usize,
     otn_autoupdate: Option<i32>,
+    preload_by_country: Option<String>,
     telemetry_active: Vec<String>,
     /// Running units of every service option, on or off.
     services: BTreeMap<String, Vec<String>>,
@@ -224,6 +248,13 @@ struct Changes {
     /// The auto-update setting before tv-blockd first turned it off.
     #[serde(default)]
     otn_autoupdate: Option<i32>,
+    /// `db/was/preload_by_country` before tv-blockd first set it to "false".
+    #[serde(default)]
+    preload_by_country: Option<String>,
+    /// Its buxton write privilege before tv-blockd locked it; like the
+    /// value, the lock outlives a reboot.
+    #[serde(default)]
+    preload_write_privilege: Option<String>,
     /// Brake files (and directories made for them), in creation order.
     #[serde(default)]
     created: Vec<String>,
@@ -286,6 +317,10 @@ struct Daemon {
     reported_failures: std::collections::BTreeSet<String>,
     /// The System tab's previous reading, for rates.
     sampled: Option<Sample>,
+    /// Preloaded app processes seen on screen (or already running when the
+    /// watch began): never closed.
+    shown: std::collections::BTreeSet<i32>,
+    watching: bool,
 }
 
 pub fn main() {
@@ -357,6 +392,8 @@ fn run() -> io::Result<()> {
         list_fetched: BTreeMap::new(),
         reported_failures: std::collections::BTreeSet::new(),
         sampled: None,
+        shown: Default::default(),
+        watching: false,
     };
 
     let _ = fs::remove_file(SOCKET);
@@ -372,7 +409,14 @@ fn run() -> io::Result<()> {
     daemon.reconcile();
     let mut next = Instant::now() + TICK;
     loop {
-        let timeout = next.saturating_duration_since(Instant::now());
+        let timeout = next.saturating_duration_since(Instant::now()).min(PIN_TICK);
+        if daemon.config.app_preload {
+            // Errors are logged by the next full pass, not every 2 s.
+            daemon.reconcile_preload(&mut Report::default());
+            daemon.close_preloads();
+        } else {
+            daemon.watching = false;
+        }
         if wait_readable(&listener, timeout) {
             if let Ok((stream, _)) = listener.accept() {
                 if let Err(error) = daemon.serve(stream) {
@@ -457,6 +501,7 @@ impl Daemon {
                     telemetry: false,
                     airplay: false,
                     multiview_preload: false,
+                    app_preload: false,
                     disable_hbbtv: false,
                     disable_acr: false,
                     disable_ads: false,
@@ -470,7 +515,17 @@ impl Daemon {
     }
 
     fn apply(&mut self, config: Config) -> Value {
+        // Only on an explicit switch-on (the manager is in front then), never
+        // at a daemon restart, which could close the app being watched.
+        let close_preloaded = config.app_preload && !self.config.app_preload;
         self.config = config;
+        if close_preloaded {
+            self.measure("app_preload");
+            for (_, app) in PRELOADED {
+                close_app(app);
+            }
+            log("app_preload: closed preloaded apps");
+        }
         if let Err(error) = save_json(CONFIG, &self.config) {
             log(&format!("config save: {error}"));
         }
@@ -499,6 +554,8 @@ impl Daemon {
         let remote = self.remote_hosts(&mut report);
         self.reconcile_hosts(&remote, &mut report);
         self.reconcile_otn(&mut report);
+        self.reconcile_preload(&mut report);
+        self.lock_preload(&mut report);
         self.reconcile_services(&mut report);
         self.reconcile_disables(&mut report);
         for error in &report.errors {
@@ -649,6 +706,110 @@ impl Daemon {
             }
             Err(error) => report.errors.push(error),
         }
+    }
+
+    /// Keeps `db/was/preload_by_country` at "false" while `app_preload` is
+    /// on; otherwise puts back the value tv-blockd found.
+    fn reconcile_preload(&mut self, report: &mut Report) {
+        if !self.config.app_preload {
+            let Some(original) = self.changes.preload_by_country.take() else {
+                return;
+            };
+            match tv_tizen::vconf::set_str(PRELOAD_KEY, &original) {
+                Ok(()) => {
+                    self.changes.save();
+                    log(&format!("app preload restored to {original}"));
+                }
+                Err(error) => {
+                    self.changes.preload_by_country = Some(original);
+                    report.errors.push(error);
+                }
+            }
+            return;
+        }
+        match tv_tizen::vconf::get_str(PRELOAD_KEY) {
+            Ok(value) if value == "false" => report.preload_by_country = Some(value),
+            Ok(value) => {
+                if self.changes.preload_by_country.is_none() {
+                    self.changes.preload_by_country = Some(value.clone());
+                    self.changes.save();
+                }
+                match tv_tizen::vconf::set_str(PRELOAD_KEY, "false") {
+                    Ok(()) => {
+                        report.preload_by_country = Some("false".into());
+                        log(&format!(
+                            "app preload: {PRELOAD_KEY} was {value}, set to false"
+                        ));
+                    }
+                    Err(error) => report.errors.push(error),
+                }
+            }
+            Err(error) => report.errors.push(error),
+        }
+    }
+
+    /// Locks `db/was/preload_by_country` against Samsung's writes while
+    /// `app_preload` is on; otherwise puts back the privilege it found.
+    fn lock_preload(&mut self, report: &mut Report) {
+        let current = match write_privilege(PRELOAD_KEY) {
+            Ok(current) => current,
+            Err(error) => return report.errors.push(error),
+        };
+        let target = if self.config.app_preload {
+            if current != LOCK_PRIVILEGE && self.changes.preload_write_privilege.is_none() {
+                self.changes.preload_write_privilege = Some(current.clone());
+                self.changes.save();
+            }
+            LOCK_PRIVILEGE.to_owned()
+        } else {
+            match self.changes.preload_write_privilege.clone() {
+                Some(original) => original,
+                None => return,
+            }
+        };
+        if current != target {
+            if let Err(error) = set_write_privilege(PRELOAD_KEY, &target) {
+                return report.errors.push(error);
+            }
+            log(&format!(
+                "app preload: write privilege {current} -> {target}"
+            ));
+        }
+        if !self.config.app_preload {
+            self.changes.preload_write_privilege = None;
+            self.changes.save();
+        }
+    }
+
+    /// Closes the `PRELOADED` apps Samsung launched in the background that
+    /// are still there and were never on screen. Processes already running
+    /// when the watch begins are left alone, so a daemon restart never
+    /// closes an app the user opened.
+    fn close_preloads(&mut self) {
+        let mut live = std::collections::BTreeSet::new();
+        for (pid, app) in preloaded_processes() {
+            live.insert(pid);
+            if !self.watching {
+                self.shown.insert(pid);
+                continue;
+            }
+            if self.shown.contains(&pid) {
+                continue;
+            }
+            match tv_tizen::app::status(pid) {
+                tv_tizen::app::STATUS_FOCUS | tv_tizen::app::STATUS_VISIBLE => {
+                    self.shown.insert(pid);
+                }
+                tv_tizen::app::STATUS_BG => {
+                    self.measure("app_preload");
+                    close_app(app);
+                    log(&format!("app_preload: closed preloaded {app} (pid {pid})"));
+                }
+                _ => {}
+            }
+        }
+        self.shown.retain(|pid| live.contains(pid));
+        self.watching = true;
     }
 
     /// Removes the brake files tv-blockd made under `prefix`, newest first;
@@ -917,7 +1078,16 @@ fn option_parts() -> Vec<Parts> {
         apps: disable.apps.iter().chain(disable.close).copied().collect(),
         names: &[],
     });
-    services.chain(disables).collect()
+    let preload = Parts {
+        key: "app_preload",
+        units: &[],
+        apps: PRELOADED.iter().map(|(_, app)| *app).collect(),
+        names: &[],
+    };
+    services
+        .chain(disables)
+        .chain(std::iter::once(preload))
+        .collect()
 }
 
 /// The pids of an option: its units' cgroups, its apps, its process names.
@@ -1355,6 +1525,59 @@ fn processes_named(names: &[&str]) -> Vec<i32> {
             names.contains(&comm.trim()).then_some(pid)
         })
         .collect()
+}
+
+fn close_app(app: &str) {
+    let _ = Command::new("/usr/bin/app_launcher")
+        .args(["-t", app])
+        .output();
+}
+
+/// (pid, app) of each `PRELOADED` app process launched in the background
+/// at startup, found by its package's SMACK label and its argv.
+fn preloaded_processes() -> Vec<(i32, &'static str)> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<i32>().ok()?;
+            let label = fs::read_to_string(entry.path().join("attr/current")).ok()?;
+            let package = label.trim_end_matches('\0').strip_prefix("User::Pkg::")?;
+            let (_, app) = PRELOADED.iter().find(|(known, _)| *known == package)?;
+            let argv = fs::read(entry.path().join("cmdline")).ok()?;
+            argv.split(|byte| *byte == 0)
+                .any(|arg| arg == BACKGROUND_AT_STARTUP)
+                .then_some((pid, *app))
+        })
+        .collect()
+}
+
+fn write_privilege(key: &str) -> Result<String, String> {
+    let output = Command::new("/usr/bin/buxton2ctl")
+        .args(["get-write-priv", "system", key])
+        .output()
+        .map_err(|error| format!("buxton2ctl: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    sysinfo::buxton_privilege(&text)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("buxton2ctl get-write-priv {key}: {}", text.trim()))
+}
+
+fn set_write_privilege(key: &str, privilege: &str) -> Result<(), String> {
+    let output = Command::new("/usr/bin/buxton2ctl")
+        .args(["set-write-priv", "system", key, privilege])
+        .output()
+        .map_err(|error| format!("buxton2ctl: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "buxton2ctl set-write-priv {key}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
 }
 
 /// FNV-1a, for cache file names.
