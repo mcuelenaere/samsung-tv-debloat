@@ -117,8 +117,33 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
+  host-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            rooting
+      - name: Build host CLIs (windows-x86_64)
+        shell: bash
+        run: |
+          cargo build --locked --release -p tv
+          cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
+          mkdir artifacts
+          install -m0755 target/release/tv.exe artifacts/tv-windows-x86_64.exe
+          install -m0755 rooting/target/release/tv-root.exe artifacts/tv-root-windows-x86_64.exe
+          install -m0755 rooting/target/release/tv-setup.exe artifacts/tv-setup-windows-x86_64.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-windows
+          path: artifacts/*
+          if-no-files-found: error
+
   release:
-    needs: [bundle, host-macos]
+    needs: [bundle, host-macos, host-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
