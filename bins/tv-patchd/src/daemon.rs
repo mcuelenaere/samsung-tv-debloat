@@ -618,7 +618,10 @@ impl Daemon {
 }
 
 fn sha256_hex(body: &[u8]) -> String {
-    Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The script's bytes, downloaded once and checked against its SHA-256 on
