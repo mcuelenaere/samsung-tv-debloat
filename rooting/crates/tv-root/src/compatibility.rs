@@ -213,6 +213,7 @@ pub struct Profile {
     pub required_capabilities: &'static [&'static str],
     pub capability_probes: &'static [(&'static str, &'static str)],
     pub compatible_builds: &'static [&'static str],
+    pub compatible_build_prefixes: &'static [&'static str],
     pub additional_tested_builds: &'static [&'static str],
 }
 
@@ -250,14 +251,10 @@ impl Profile {
         }
         match &fingerprint.build_id {
             None => failures.push("build ID was not observed".to_owned()),
-            Some(build)
-                if !build.starts_with(self.build_family)
-                    && !self.compatible_builds.contains(&build.as_str())
-                    && !self.tested_builds().contains(&build.as_str()) =>
-            {
+            Some(build) if !self.accepts_build(build) => {
                 failures.push(format!(
                     "build {build} is outside {} and is not a reviewed compatible build",
-                    self.build_family
+                    self.accepted_build_families().join(" or ")
                 ));
             }
             _ => {}
@@ -352,6 +349,26 @@ impl Profile {
         builds.extend_from_slice(self.additional_tested_builds);
         builds
     }
+
+    /// A build passes the gate when it belongs to the tested build family,
+    /// matches a relaxed compatible prefix, or is one of the tested/reviewed
+    /// builds verbatim.
+    pub fn accepts_build(&self, build: &str) -> bool {
+        build.starts_with(self.build_family)
+            || self
+                .compatible_build_prefixes
+                .iter()
+                .any(|prefix| build.starts_with(prefix))
+            || self.compatible_builds.contains(&build)
+            || self.tested_builds().contains(&build)
+    }
+
+    /// The accepted build families rendered for failure messages.
+    fn accepted_build_families(&self) -> Vec<&'static str> {
+        let mut families = vec![self.build_family];
+        families.extend_from_slice(self.compatible_build_prefixes);
+        families
+    }
 }
 
 fn capability_probe(name: &str, condition: &str) -> String {
@@ -383,6 +400,9 @@ pub const QN90B: Profile = Profile {
         ),
     ],
     compatible_builds: &[],
+    // QN90B-family firmware outside the tested `T-PTMAKUC-REL-` family is
+    // accepted as compatible-untested (upstream samsung-tv-root#52).
+    compatible_build_prefixes: &["T-PTM"],
     additional_tested_builds: &["T-PTMDEUC-REL-202602250226"],
 };
 
@@ -441,6 +461,38 @@ SAMSUNG_TV_ROOT_CAPABILITY_PONTUSM_LAYOUT=ready
         assert_eq!(assessment.status, Status::Compatible);
         assert!(assessment.require_compatible().is_ok());
         assert!(assessment.require_tested("execute").is_err());
+
+        // Relaxed QN90B-family prefix (upstream samsung-tv-root#52): accepted
+        // as compatible-untested, never as tested.
+        let relaxed_prefix_build =
+            TESTED.replace("T-PTMAKUC-REL-202310071804", "T-PTMUABC-REL-202602250226");
+        let assessment = QN90B.assess(&relaxed_prefix_build);
+        assert_eq!(
+            assessment.status,
+            Status::Compatible,
+            "{}",
+            assessment.render()
+        );
+        assert!(assessment.require_compatible().is_ok());
+        assert!(assessment.require_tested("execute").is_err());
+
+        let unrelated_family = TESTED.replace("T-PTMAKUC-REL-202310071804", "T-NKLBDEUC-1720.7");
+        let assessment = QN90B.assess(&unrelated_family);
+        assert_eq!(
+            assessment.status,
+            Status::Incompatible,
+            "{}",
+            assessment.render()
+        );
+        assert!(assessment.require_compatible().is_err());
+        assert!(
+            assessment
+                .failures
+                .iter()
+                .any(|failure| failure.contains("T-PTM")),
+            "{}",
+            assessment.render()
+        );
     }
 
     #[test]

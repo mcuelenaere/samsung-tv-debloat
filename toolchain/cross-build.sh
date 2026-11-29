@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile workspace members for the TV in a pinned Rust 1.85 container.
+# Cross-compile workspace members for the TV in a pinned Rust 1.89 container.
 #
 #   toolchain/cross-build.sh musl    build --locked --release -p tv-authd
 #   toolchain/cross-build.sh gnueabi build --locked --release -p tv-auth-ui
@@ -8,13 +8,16 @@
 #          (.cargo/config.toml). Headless daemons and CLIs.
 # gnueabi: dynamic soft-float armv7-unknown-linux-gnueabi against the TV
 #          libraries in toolchain/sysroot/tv-6.5
-#          (toolchain/sysroot/fetch-tv-sysroot.sh). EFL UIs
-#          and anything using tv-tizen.
+#          (toolchain/sysroot/fetch-tv-sysroot.sh), or stubs built from
+#          toolchain/sysroot/stubs/$TV_STUBS without one. EFL UIs and anything
+#          using tv-tizen.
 #
 # Output lands in target/cross-<flavor>/<triple>/.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# Tizen version whose library interfaces the stubs reproduce.
+TV_STUBS=tizen-6.5
 flavor=${1:?usage: cross-build.sh musl|gnueabi <cargo args...>}
 shift
 
@@ -23,7 +26,7 @@ musl)
     exec docker run --rm \
         -v "$ROOT:/src" -w /src \
         -e CARGO_TARGET_DIR=/src/target/cross-musl \
-        rust:1.85.0-slim-bookworm@sha256:1829c432be4a592f3021501334d3fcca24f238432b13306a4e62669dec538e52 \
+        rust:1.89.0-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6 \
         sh -eu -c '
             rustup target add armv7-unknown-linux-musleabihf >/dev/null
             rustc --version
@@ -31,15 +34,16 @@ musl)
         ' sh "$@"
     ;;
 gnueabi)
-    if [[ ! -d "$ROOT/toolchain/sysroot/tv-6.5/usr/lib" ]]; then
-        echo "missing toolchain/sysroot/tv-6.5; run toolchain/sysroot/fetch-tv-sysroot.sh first" >&2
-        exit 1
+    sysroot=$ROOT/toolchain/sysroot/tv-6.5
+    if [[ ! -d "$sysroot/usr/lib" ]]; then
+        echo "no toolchain/sysroot/tv-6.5; linking against stub libraries" >&2
+        sysroot=$ROOT/toolchain/sysroot/stubs/$TV_STUBS
     fi
     exec docker run --rm --platform linux/amd64 \
         -v "$ROOT:/src" -w /src \
-        -v "$ROOT/toolchain/sysroot/tv-6.5:/tv-sysroot:ro" \
+        -v "$sysroot:/tv-sysroot:ro" \
         -e CARGO_TARGET_DIR=/src/target/cross-gnueabi \
-        rust:1.85.0-slim-bullseye@sha256:a78439ac2ee14dc1c2c188fef0ff0b197e1cc1918d4b3daf486776ac0f60029a \
+        rust:1.89.0-slim-bullseye@sha256:a7a758a6c8493b507a3d75fa4dc3f41e2902f8f2eeb124ae5527df3d625539e6 \
         sh -eu -c '
             apt-get update >/dev/null
             apt-get install -y --no-install-recommends \
@@ -49,7 +53,9 @@ gnueabi)
             export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=arm-linux-gnueabi-gcc
             # The TV provides transitive dependencies at runtime; link only
             # against the direct libraries and keep their SONAMEs.
-            export RUSTFLAGS="-L native=/tv-sysroot/usr/lib -C link-arg=-Wl,--allow-shlib-undefined"
+            lib=/tv-sysroot/usr/lib
+            [ -d "$lib" ] || { lib=/tmp/stubs; toolchain/sysroot/stubs/build.sh /tv-sysroot "$lib"; }
+            export RUSTFLAGS="-L native=$lib -C link-arg=-Wl,--allow-shlib-undefined"
             cargo "$@" --target armv7-unknown-linux-gnueabi
             # Strip so artifacts match the TV-deployed sizes.
             find "$CARGO_TARGET_DIR/armv7-unknown-linux-gnueabi/release" -maxdepth 2 -type f -perm -u+x \

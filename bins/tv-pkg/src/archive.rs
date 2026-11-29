@@ -41,7 +41,10 @@ impl Archive {
             let entry = zip
                 .by_index_raw(index)
                 .map_err(|e| Error::invalid(format!("entry {index}: {e}")))?;
-            let name = entry.name().to_owned();
+            let name = entry
+                .name()
+                .map_err(|e| Error::invalid(format!("entry {index}: {e}")))?
+                .into_owned();
             if !names.insert(name.clone()) {
                 return Err(Error::invalid(format!("duplicate entry {name:?}")));
             }
