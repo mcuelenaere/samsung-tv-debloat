@@ -1,8 +1,9 @@
 # Sourced by the XKB cache-version eval (/bin/sh is bash); no shebang is
-# intentional. One-shot handoff test: restores the stock cache value *before*
-# its first mount, so the next boot is stock whatever happens below. Never
-# `exit` here: this runs inside keymap_update.sh. No masks unless the policy
-# file exists.
+# intentional. Every boot restores the stock cache value *before* its first
+# mount, so the next boot is stock whatever happens below. With
+# /opt/tv-suite/early/persistent, the watchdog arms the next boot again, but
+# only once this one is proven good. Never `exit` here: this runs inside
+# keymap_update.sh. No masks unless the policy file exists.
 _tve_handoff() {
     _tve_e=/opt/tv-suite/early
     _tve_v=/var/lib/xkb/cache_version.txt
@@ -11,6 +12,11 @@ _tve_handoff() {
     _tve_sd=/usr/lib/systemd/systemd
     [ -e /opt/tv-suite/early-disabled ] && return 0
     /usr/bin/mkdir -p /opt/tv-suite/var /run/tv-suite || return 0
+    # Persistent mode appends every boot: keep one 64 KiB generation.
+    for _tve_i in early-hook.log early-init.log early-watchdog.log early-watchdog.out; do
+        [ "$(/usr/bin/stat -c %s "/opt/tv-suite/var/$_tve_i" 2>/dev/null || echo 0)" -gt 65536 ] &&
+            /usr/bin/mv -f "/opt/tv-suite/var/$_tve_i" "/opt/tv-suite/var/$_tve_i.1"
+    done
     _tve_log() {
         /usr/bin/printf '%s %s\n' "$(/usr/bin/date +%s)" "$*" >> /opt/tv-suite/var/early-hook.log
     }
@@ -33,7 +39,12 @@ _tve_handoff() {
     #    binary. Proceed only once it reports that it started.
     { : > "$_tve_wd" && /usr/bin/mount --bind "$_tve_e/tv-early-init" "$_tve_wd"; } ||
         { _tve_log watchdog_alias_failed; return 0; }
-    "$_tve_wd" watchdog </dev/null >>/opt/tv-suite/var/early-watchdog.out 2>&1 &
+    if [ -e "$_tve_e/persistent" ]; then
+        "$_tve_wd" watchdog --rearm "$_tve_e/cache_version.armed" "$_tve_v" \
+            </dev/null >>/opt/tv-suite/var/early-watchdog.out 2>&1 &
+    else
+        "$_tve_wd" watchdog </dev/null >>/opt/tv-suite/var/early-watchdog.out 2>&1 &
+    fi
     for _tve_i in 1 2 3 4 5 6 7 8 9 10; do
         [ -e /run/tv-suite/early-watchdog ] && break
         /usr/bin/sleep 0.05

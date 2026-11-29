@@ -78,14 +78,17 @@ e2e() {
     shift
     out=$ROOT/target/early-init/e2e-$name
     rm -rf "$out"
-    mkdir -p "$out"
+    mkdir -p "$out/xkb"
     local start=$SECONDS
     docker run --rm --cap-add SYS_ADMIN "$@" -e CASE="$name" \
-        -v "$ROOT:/src:ro" -v "$out:/opt/tv-suite/var" "$IMAGE" \
+        -v "$ROOT:/src:ro" -v "$out:/opt/tv-suite/var" -v "$out/xkb:/var/lib/xkb" "$IMAGE" \
         /src/bins/tv-early-init/tests/e2e-container.sh || true
     elapsed=$((SECONDS - start))
 }
-disarmed() { grep -qx 20260224_181045 "$out/cache_version.txt"; }
+# The cache input as the next boot would read it (a volume: it outlives a
+# watchdog reboot).
+disarmed() { grep -qx 20260224_181045 "$out/xkb/cache_version.txt"; }
+armed() { grep -q xkb-handoff-once "$out/xkb/cache_version.txt"; }
 
 e2e handoff
 grep -q 'real pid=1' "$out/real-ran"
@@ -117,7 +120,7 @@ grep -q 'real pid=1' "$out/real-ran"
 
 e2e stop
 test ! -e "$out/early-hook.log" && test ! -s "$out/mounts"
-grep -q xkb-handoff-once "$out/cache_version.txt"         # untouched
+armed                                                     # untouched
 
 # Wrapper never execs real init: the watchdog must reboot via the kernel.
 # reboot(2) in a non-initial PID namespace only kills that namespace's init.
@@ -128,4 +131,30 @@ test "$elapsed" -lt 40
 grep -q armed "$out/early-hook.log"
 test ! -e "$out/real-ran"
 
-printf 'handoff, fail-open and one-shot payload integration tests passed\n'
+# Phase 5: persistent mode re-arms only after a boot proven good.
+e2e persistent
+grep -q armed "$out/early-hook.log"
+grep -q booted "$out/early-watchdog.log"
+grep -q rearmed "$out/early-watchdog.log"
+armed
+
+e2e persistent-hang --cap-add SYS_BOOT
+grep -q RebootHandoffTimeout "$out/early-watchdog.log"
+! grep -q rearmed "$out/early-watchdog.log"
+disarmed                                                  # next boot is stock
+
+# A missing binary never covers systemd: stock boot, still disarmed.
+e2e missing-binary
+grep -q watchdog_alias_failed "$out/early-hook.log"
+grep -q 'real pid=1' "$out/real-ran"
+! grep -q ' /usr/lib/systemd/systemd ' "$out/mounts"
+disarmed
+
+# A corrupt policy fails open into real init with no masks.
+e2e bad-policy
+grep -q policy_error "$out/early-init.log"
+grep -q 'real pid=1' "$out/real-ran"
+test ! -s "$out/mask"
+disarmed
+
+printf 'handoff, fail-open, one-shot and persistent payload integration tests passed\n'
