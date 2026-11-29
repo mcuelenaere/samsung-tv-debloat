@@ -174,14 +174,19 @@ A purpose's page has the tweaks that switch parts of it off (AirPlay, the
 preloads, HbbTV, telemetry, ACR, ads, auto-update; the same settings as the
 Tweaks tab), then each running program with one sentence on what it does
 and what it uses, then what TV suite keeps stopped there. A program's page
-says what it does, what it uses and whether it runs; **Technical details**
-opens the unit (or app id), what starts it, systemd's restart policy, the
-command, the unit file (OK shows it), its processes and, for TV suite's
-daemons, their log (Samsung's firmware runs without journald and sends its
-services' output to `/dev/null`, so theirs have none). It asks tv-blockd's
-`unit` when it opens and with every refresh. BACK goes back the way it came
-(program, purpose, overview), to the row that opened each page. Down past
-the last row keeps scrolling, so text below it (a unit file) can be read.
+says what it does, what it uses and whether it runs, then its details: the
+unit (or app id), what starts it, systemd's restart policy, the command,
+the unit file (OK shows it), its processes and its log when it has one. TV
+suite's daemons log to files (dropbear through `StandardError=append:`),
+this app reads its own, and some Samsung services keep a `.log` file open
+under /tmp or /opt/var/log, which tv-blockd's `unit` finds; the rest log
+nowhere (the firmware runs without journald). The page asks tv-blockd's
+`unit` when it opens and with every refresh.
+
+The rail shows the way into the tab under its item (System › Ads, tracking
+& reports › Usage statistics) and, at its foot, where BACK returns to; BACK
+goes back that way, to the row that opened each page. Down past the last row
+keeps scrolling, so text below it (a unit file) can be read.
 
 The sentences come from `src/programs.rs`, written by hand from what runs on
 tv-living. Samsung services that say nothing about themselves and are not

@@ -97,6 +97,8 @@ const CATEGORIES: &[(&str, &str)] = &[
 ];
 
 const APP_ID: &[u8] = b"org.tvauth.ui\0";
+const APP_ID_STR: &str = "org.tvauth.ui";
+const UI_LOG: &str = "/tmp/tvauth-ui.log";
 const DELETE_REQUEST: &[u8] = b"delete,request\0";
 
 thread_local! {
@@ -709,9 +711,21 @@ impl Ui {
                 (page.title, page.blocks)
             }
         };
+        // The pages within the tab that lead here, for the rail.
+        let trail = match (self.tab, self.store.detail, &self.system) {
+            (Tab::System, _, Some(snapshot)) => system::trail(snapshot, &self.system_view),
+            (Tab::Store, Some(group), _) => self
+                .store
+                .groups
+                .get(group)
+                .map(|group| vec![group.name.clone()])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         if let Some(screen) = self.screen.as_mut() {
             screen.set_status(&status);
             screen.set_page(self.tab as usize, &title, &blocks, keep.as_ref());
+            screen.set_trail(&trail);
         }
     }
 
@@ -1038,11 +1052,20 @@ impl Ui {
     }
 
     fn system_page(&mut self) -> system::Page<Action> {
+        // This app is no unit: its own log is read here.
+        let own =
+            (self.system_view.screen == system::Screen::Detail(APP_ID_STR.into())).then(|| {
+                let text = fs::read_to_string(UI_LOG).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                json!({"log": lines[lines.len().saturating_sub(30)..].join("\n"),
+                   "log_path": UI_LOG})
+            });
         let unit = self
             .unit
             .as_ref()
             .filter(|(name, _)| self.system_view.unit() == Some(name.as_str()))
-            .map(|(_, details)| details);
+            .map(|(_, details)| details)
+            .or(own.as_ref());
         match &self.system {
             Some(snapshot) => system::page(
                 snapshot,
@@ -2109,7 +2132,7 @@ unsafe extern "C" fn on_field_done(_data: *mut c_void, _object: *mut c_void, _in
 }
 
 fn main() {
-    tv_efl::log::set_path("/tmp/tvauth-ui.log");
+    tv_efl::log::set_path(UI_LOG);
     // One executable, two apps: AUL starts the dock under its own app id.
     let status = if std::env::var("AUL_APPID").as_deref() == Ok(dock::APP_ID) {
         run_dock()

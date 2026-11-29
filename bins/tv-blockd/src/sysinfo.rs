@@ -223,6 +223,16 @@ pub fn exec_argv(exec_start: &str) -> Option<&str> {
     Some(rest.split_once(" ; ").map_or(rest, |(argv, _)| argv).trim())
 }
 
+/// Whether an open file is a log worth showing: a `.log` file in the
+/// places services write theirs (not a LevelDB journal in an app's data).
+pub fn is_log_path(path: &str) -> bool {
+    let log = path.ends_with(".log") || path.contains(".log.");
+    let place = ["/tmp/", "/run/", "/var/log/", "/opt/var/log/"]
+        .iter()
+        .any(|place| path.starts_with(place));
+    log && place && !path.contains("leveldb")
+}
+
 /// A package or app id that may go into a SQL string literal.
 pub fn app_id_ok(id: &str) -> bool {
     !id.is_empty()
@@ -310,6 +320,12 @@ mod tests {
         );
         assert_eq!(exec_argv(""), None);
         assert!(app_id_ok("com.samsung.tv.home-media_2"));
+        assert!(is_log_path("/tmp/ira_issue_report_agent_1071.log"));
+        assert!(is_log_path("/opt/var/log/appfw/alarmmgr_log/alarmmgr.log"));
+        assert!(!is_log_path(
+            "/opt/usr/home/owner/apps_rw/x/data/Local Storage/leveldb/000003.log"
+        ));
+        assert!(!is_log_path("/dev/null"));
         assert!(!app_id_ok("x'; DROP TABLE y"));
     }
 

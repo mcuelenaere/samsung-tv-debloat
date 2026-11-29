@@ -42,6 +42,9 @@ const RAIL_W: i32 = 320;
 const RAIL_ITEM_Y: i32 = 168;
 const RAIL_ITEM_H: i32 = 64;
 const RAIL_ITEM_GAP: i32 = 10;
+/// A line of the trail under the current tab, and the room around it.
+const TRAIL_H: i32 = 38;
+const TRAIL_GAP: i32 = 12;
 const VIEW_X: i32 = RAIL_W + 72;
 const RIGHT_PAD: i32 = 80;
 const TITLE_Y: i32 = 52;
@@ -182,6 +185,12 @@ pub struct Screen<A> {
     art: Art,
     background: Obj,
     rail_labels: Vec<Obj>,
+    /// The pages within the current tab that lead to this one (the tab's
+    /// own page not included), shown under its rail item.
+    trail: Vec<String>,
+    trail_labels: Vec<Obj>,
+    /// "Press BACK to return to …" at the rail's foot while deep in a tab.
+    back_hint: [Obj; 2],
     rail_pill: Obj,
     rail_ring: Obj,
     title: Obj,
@@ -265,6 +274,12 @@ impl<A: Clone + PartialEq> Screen<A> {
         app_title.move_to(48, TITLE_Y + 6);
         let mut title = Obj::new(kit::text(evas, FONT, 48, "", false));
         title.tint(premultiplied(COLOR_TEXT, 255));
+        let back_hint = [0, 1].map(|_| {
+            let mut hint = Obj::new(kit::text(evas, FONT_REGULAR, 21, "", false));
+            evas_object_text_ellipsis_set(hint.raw, 0.0);
+            hint.tint(premultiplied(COLOR_MUTED, 255));
+            hint
+        });
         let mut status = Obj::new(kit::text(evas, FONT_REGULAR, 24, "", false));
         status.tint(premultiplied(COLOR_MUTED, 255));
         evas_object_text_ellipsis_set(status.raw, 1.0);
@@ -298,6 +313,9 @@ impl<A: Clone + PartialEq> Screen<A> {
             art,
             background,
             rail_labels: Vec::new(),
+            trail: Vec::new(),
+            trail_labels: Vec::new(),
+            back_hint,
             rail_pill,
             rail_ring,
             title,
@@ -363,6 +381,64 @@ impl<A: Clone + PartialEq> Screen<A> {
         }
         self.pill_y.jump(rail_item_y(self.tab) as f32);
         self.apply();
+    }
+
+    /// The pages within the current tab that lead to the page on screen,
+    /// outermost first (none on a tab's own page). The rail shows them under
+    /// the tab, and where BACK goes.
+    pub fn set_trail(&mut self, trail: &[String]) {
+        if self.trail == trail {
+            return;
+        }
+        for label in self.trail_labels.drain(..) {
+            label.delete();
+        }
+        self.trail = trail.to_vec();
+        let last = trail.len().saturating_sub(1);
+        for (index, crumb) in trail.iter().enumerate() {
+            let text = format!("\u{203a} {crumb}");
+            let mut label =
+                Obj::new(unsafe { kit::text(self.evas, FONT_REGULAR, 22, &text, false) });
+            unsafe { evas_object_text_ellipsis_set(label.raw, 0.0) };
+            label.tint(premultiplied(
+                if index == last {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                255,
+            ));
+            self.trail_labels.push(label);
+        }
+        let parent = match trail.len() {
+            0 => String::new(),
+            1 => self
+                .tabs
+                .get(self.tab)
+                .map_or(String::new(), |tab| tab.0.clone()),
+            count => trail[count - 2].clone(),
+        };
+        let (first, second) = if trail.is_empty() {
+            (String::new(), String::new())
+        } else {
+            ("Press BACK to return to".to_owned(), parent)
+        };
+        unsafe {
+            kit::set_text_value(self.back_hint[0].raw, &first);
+            kit::set_text_value(self.back_hint[1].raw, &second);
+        }
+        self.apply();
+    }
+
+    /// Where rail item `index` sits: below the current tab's trail if it
+    /// comes after that tab.
+    fn tab_y(&self, index: usize) -> i32 {
+        let below = if index > self.tab {
+            self.trail.len() as i32 * TRAIL_H + TRAIL_GAP
+        } else {
+            0
+        };
+        rail_item_y(index) + if self.trail.is_empty() { 0 } else { below }
     }
 
     pub fn set_status(&mut self, text: &str) {
@@ -728,7 +804,27 @@ impl<A: Clone + PartialEq> Screen<A> {
             h: pill.h + 2 * RING_GAP,
         });
         self.rail_ring.tint([if self.in_rail { 255 } else { 0 }; 4]);
+        let tab_ys: Vec<i32> = (0..self.rail_labels.len()).map(|i| self.tab_y(i)).collect();
+        let trail_top = rail_item_y(self.tab) + RAIL_ITEM_H + TRAIL_GAP / 2;
+        for (index, label) in self.trail_labels.iter_mut().enumerate() {
+            let x = 72 + 16 * index as i32;
+            label.place(Bounds {
+                x,
+                y: trail_top + index as i32 * TRAIL_H,
+                w: RAIL_W - x - 24,
+                h: 30,
+            });
+        }
+        for (line, hint) in self.back_hint.iter_mut().enumerate() {
+            hint.place(Bounds {
+                x: 48,
+                y: self.height - 108 + line as i32 * 32,
+                w: RAIL_W - 72,
+                h: 30,
+            });
+        }
         for (index, label) in self.rail_labels.iter_mut().enumerate() {
+            label.move_to(72, tab_ys[index] + 14);
             let on = self.tabs.get(index).is_some_and(|tab| tab.1);
             let alpha = if index == self.tab {
                 255

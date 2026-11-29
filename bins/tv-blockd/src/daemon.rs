@@ -1453,7 +1453,41 @@ const OWN_LOGS: &[(&str, &str)] = &[
     ("tv-blockd.service", LOG),
     ("tv-patchd.service", "/run/tv-suite/patchd.log"),
     ("tv-authd.service", "/run/tv-auth/tv-authd.log"),
+    ("tv-auth-popupd.service", "/tmp/tvauth-popupd.log"),
+    // Dropbear's stderr (`-E`), via `StandardError=append:` in its unit.
+    ("dropbear.service", "/run/dropbear.log"),
 ];
+
+/// A log file one of the unit's processes has open (Samsung's services
+/// that keep one write it under /tmp or /opt/var/log).
+fn open_log(unit: &str) -> Option<String> {
+    let procs = fs::read_to_string(format!(
+        "/sys/fs/cgroup/systemd/system.slice/{unit}/cgroup.procs"
+    ))
+    .ok()?;
+    procs.lines().find_map(|pid| {
+        fs::read_dir(format!("/proc/{}/fd", pid.trim()))
+            .ok()?
+            .flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
+            .filter_map(|target| target.to_str().map(str::to_owned))
+            .find(|target| sysinfo::is_log_path(target))
+    })
+}
+
+/// The last `lines` lines of `path`, read from its last 64 KiB.
+fn tail(path: &str, lines: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    Some(all[all.len().saturating_sub(lines)..].join("\n"))
+}
 
 /// One service's details for the System tab: what `systemctl show` and
 /// `systemctl cat` say and, for TV suite's own daemons, the end of their
@@ -1484,16 +1518,16 @@ fn unit(name: &str) -> Value {
     if let Some((end, _)) = file.char_indices().nth(16 * 1024) {
         file.truncate(end);
     }
-    let log = OWN_LOGS
+    let log_path = OWN_LOGS
         .iter()
         .find(|(unit, _)| *unit == name)
-        .map(|(_, path)| {
-            let text = fs::read_to_string(path).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(30)..].join("\n")
-        });
+        .map(|(_, path)| (*path).to_owned())
+        .or_else(|| open_log(name));
+    let log = log_path
+        .as_deref()
+        .map(|path| tail(path, 30).unwrap_or_default());
     json!({"status": "ok",
-           "unit": {"properties": properties, "file": file, "log": log}})
+           "unit": {"properties": properties, "file": file, "log": log, "log_path": log_path}})
 }
 
 /// `app_disable` of each of `apps` that pkgmgr knows, read with the TV's

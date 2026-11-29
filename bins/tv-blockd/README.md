@@ -138,9 +138,12 @@ the boot scripts). Apps have no unit: launchpad starts them in `init.scope`. Tim
 from `/proc` are in clock ticks, `sysconf(_SC_CLK_TCK)`: 250 a second on
 tv-living. `{"method":"unit","unit":"<name>.service"}` answers one service's
 page: selected `systemctl show` properties (the command line taken out of
-`ExecStart`), `systemctl cat` (up to 16 KiB) and, for tv-blockd, tv-patchd
-and tv-authd, the last 30 lines of their log (Samsung's services keep none:
-journald is off and their output goes to `/dev/null`). The name must be a
+`ExecStart`), `systemctl cat` (up to 16 KiB) and the last 30 lines of its
+log: TV suite's daemons' files (tv-blockd, tv-patchd, tv-authd,
+tv-auth-popupd, and dropbear's `/run/dropbear.log`), else a `.log` file
+under /tmp, /run or /opt/var/log that one of the unit's processes has open
+(a few Samsung services keep one; the rest log nowhere: journald is off and
+their output goes to `/dev/null`). The name must be a
 `.service` unit name without options or globs. `tv-blockd system` and
 `tv-blockd unit NAME` print both from a root shell inside the unit's
 namespace.

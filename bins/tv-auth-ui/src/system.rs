@@ -2,8 +2,8 @@
 //! by purpose. The overview has a row per purpose group ([`Group`]) with
 //! what it uses; a group's page explains each program in a sentence
 //! ([`programs`]) and has the tweaks that switch parts of it off; a
-//! program's page keeps the technical side (unit, command, unit file,
-//! processes, log, from tv-blockd's `unit`) behind one row. Under
+//! program's page says what it does, then the details (unit, what starts it,
+//! command, unit file, processes, log, from tv-blockd's `unit`). Under
 //! "Advanced": the htop-style process table and the services that are not
 //! running.
 
@@ -37,8 +37,6 @@ pub enum Action {
     Sort(Sort),
     /// Show or hide kernel threads in the table.
     Kernel,
-    /// Show or hide a program's technical details.
-    Technical,
     /// Show or hide a unit's file.
     File,
     /// A tv-blockd option's switch (main applies it).
@@ -65,7 +63,6 @@ pub struct View {
     history: Vec<(Screen, Action)>,
     pub sort: Sort,
     pub kernel: bool,
-    pub technical: bool,
     pub file: bool,
 }
 
@@ -86,13 +83,11 @@ impl View {
             Action::Stopped => Screen::Stopped,
             Action::Sort(sort) => return self.sort = *sort,
             Action::Kernel => return self.kernel = !self.kernel,
-            Action::Technical => return self.technical = !self.technical,
             Action::File => return self.file = !self.file,
             Action::Tweak(_) | Action::Process(_) => return,
         };
         let previous = std::mem::replace(&mut self.screen, next);
         self.history.push((previous, action.clone()));
-        self.technical = false;
         self.file = false;
     }
 
@@ -101,7 +96,6 @@ impl View {
     pub fn back(&mut self) -> Option<Action> {
         let (screen, row) = self.history.pop()?;
         self.screen = screen;
-        self.technical = false;
         self.file = false;
         Some(row)
     }
@@ -122,6 +116,23 @@ impl View {
             _ => None,
         }
     }
+}
+
+/// The pages within the tab that lead to the one on screen, outermost
+/// first, by their titles (none on the overview).
+pub fn trail(system: &Value, view: &View) -> Vec<String> {
+    view.history
+        .iter()
+        .map(|(screen, _)| screen)
+        .chain([&view.screen])
+        .filter_map(|screen| match screen {
+            Screen::Overview => None,
+            Screen::Group(group) => Some(group.title().to_owned()),
+            Screen::Detail(key) => Some(info(system, key).1),
+            Screen::Processes => Some("All processes".to_owned()),
+            Screen::Stopped => Some("Not running".to_owned()),
+        })
+        .collect()
 }
 
 /// The page for the screen: its title, the line under it and its blocks.
@@ -834,21 +845,8 @@ fn detail<A: Clone>(
         markup: escape(&state),
         size: 24,
     });
-    blocks.push(Block::Rows(vec![Row::link(
-        if view.technical {
-            "Hide technical details"
-        } else {
-            "Technical details"
-        },
-        if is_unit {
-            "The unit, what starts it, its command, unit file and processes"
-        } else {
-            "Its id and processes"
-        },
-        wrap(Action::Technical),
-    )]));
 
-    if view.technical {
+    {
         let loading = |value: &str| {
             if !value.is_empty() {
                 value.to_owned()
@@ -859,6 +857,9 @@ fn detail<A: Clone>(
             }
         };
         let mut facts = vec![Row::text(if is_unit { "Unit" } else { "Id" }, key)];
+        if let Some(path) = unit.and_then(|unit| unit["log_path"].as_str()) {
+            facts.push(Row::text("Log file", path));
+        }
         if is_unit {
             let list = |name: &str| {
                 property(name)
@@ -901,7 +902,7 @@ fn detail<A: Clone>(
                 wrap(Action::File),
             ));
         }
-        blocks.push(Block::Section("Technical details".into()));
+        blocks.push(Block::Section("Details".into()));
         blocks.push(Block::Rows(facts));
         if view.file {
             let file = unit.and_then(|unit| unit["file"].as_str()).unwrap_or("");
@@ -1335,7 +1336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_keeps_its_technical_side_folded() {
+    fn a_program_says_what_it_does_then_its_details() {
         let mut view = View::default();
         view.act(&Action::OpenGroup(Group::Tv));
         view.act(&Action::Open("avocd-launcher.service".into()));
@@ -1347,11 +1348,8 @@ mod tests {
             block,
             Block::Paragraph { markup, .. } if markup == "Running since boot."
         )));
-        assert!(!page
-            .blocks
-            .contains(&Block::Section("Technical details".into())));
+        assert!(page.blocks.contains(&Block::Section("Details".into())));
 
-        view.act(&Action::Technical);
         view.act(&Action::File);
         let unit = json!({
             "properties": {"Restart": "always", "WantedBy": "multi-user.target", "NRestarts": "2",
@@ -1361,7 +1359,7 @@ mod tests {
             "log": null,
         });
         let page = page_of(&view, Some(&unit));
-        let facts = rows(&page.blocks, "Technical details");
+        let facts = rows(&page.blocks, "Details");
         let facts: Vec<(&str, &str)> = facts
             .iter()
             .map(|(title, subtitle)| (title.as_str(), subtitle.as_str()))
@@ -1389,6 +1387,10 @@ mod tests {
         assert_eq!(rows(&page.blocks, "Processes").len(), 2);
         assert!(!page.blocks.contains(&Block::Section("Log".into())));
 
+        assert_eq!(
+            trail(&snapshot(), &view),
+            ["Watching TV", "Picture and sound output"]
+        );
         // BACK retraces the way: the program's row, then the group's row.
         assert_eq!(
             view.back(),
@@ -1399,7 +1401,6 @@ mod tests {
         assert_eq!(view.back(), None);
 
         view.act(&Action::Open("tv-blockd.service".into()));
-        view.act(&Action::Technical);
         let unit = json!({"properties": {}, "file": "", "log": "1000000000 started\nplain line"});
         let page = page_of(&view, Some(&unit));
         let Some(Block::Paragraph { markup, .. }) = page.blocks.last() else {
