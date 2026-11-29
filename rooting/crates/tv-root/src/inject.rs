@@ -286,10 +286,15 @@ pub fn capture_on(
         let output = read_bounded(&mut stream, config.max_output, deadline)?;
         let _ = stream.shutdown(Shutdown::Both);
 
+        // The callback carried the complete, token-marked result. sdbd's own
+        // reply to the appinstall request is incidental: on a long command
+        // (a fresh `tv setup`) the SDB stream can time out after the result
+        // is already in, which must not turn a finished command into a failure.
         if let Some(injection) = injection {
             injection
                 .join()
-                .map_err(|_| Error::protocol("injection thread panicked"))??;
+                .map_err(|_| Error::protocol("injection thread panicked"))?
+                .ok();
         }
         Ok(Capture {
             output: String::from_utf8_lossy(&output).into_owned(),
@@ -537,7 +542,7 @@ mod tests {
         let target = sdb.local_addr().unwrap().to_string();
         let server = std::thread::spawn(move || {
             let (stream, _) = sdb.accept().unwrap();
-            serve_one(stream);
+            serve_one(stream, true);
         });
         let config = CaptureConfig {
             callback_host: Some("127.0.0.1".into()),
@@ -554,6 +559,39 @@ mod tests {
             },
             "printf hello",
             &config,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_exit(&capture, "deadbeefdeadbeef").unwrap(),
+            ("hello".into(), 0)
+        );
+        server.join().unwrap();
+    }
+
+    /// sdbd never answers the appinstall request after the callback (as on a
+    /// long `tv setup`): the callback's result still counts.
+    #[test]
+    fn a_silent_sdb_reply_after_the_callback_does_not_fail_the_capture() {
+        let sdb = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = sdb.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = sdb.accept().unwrap();
+            serve_one(stream, false);
+        });
+        let capture = capture(
+            &target,
+            &Options {
+                timeout: Duration::from_secs(1),
+                verbose: false,
+            },
+            "printf hello",
+            &CaptureConfig {
+                callback_host: Some("127.0.0.1".into()),
+                bind_host: Some("127.0.0.1".into()),
+                timeout: Duration::from_secs(5),
+                marker_token: Some("deadbeefdeadbeef".into()),
+                ..CaptureConfig::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -599,7 +637,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    fn serve_one(mut stream: TcpStream) {
+    fn serve_one(mut stream: TcpStream, reply: bool) {
         let cnxn = Frame::read(&mut stream).unwrap();
         assert_eq!(cnxn.command, CNXN);
         stream
@@ -634,6 +672,11 @@ mod tests {
             .write_all(b"hello\n[exit:deadbeefdeadbeef:0]\n")
             .unwrap();
         drop(callback);
+        if !reply {
+            // Stay connected but silent past the client's SDB read timeout.
+            std::thread::sleep(Duration::from_millis(1500));
+            return;
+        }
         stream
             .write_all(&Frame::new(WRTE, 1, open.arg0, b"").encode())
             .unwrap();
