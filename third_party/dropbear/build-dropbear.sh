@@ -25,7 +25,8 @@ tar -xjf "$TARBALL" -C "$WORK_DIR"
 # - Build all programs into one multi-call binary. The TV launcher selects
 #   dropbear/dropbearkey through argv[0] symlinks.
 docker run --rm --platform linux/arm/v7 \
-    -v "$WORK_DIR:/src" -w /src "$ALPINE_IMAGE" \
+    -v "$WORK_DIR:/src" -w /src \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$ALPINE_IMAGE" \
     sh -eu -c "
         apk add --no-cache gcc make musl-dev
         cd /src/dropbear-${VERSION}
@@ -34,6 +35,10 @@ docker run --rm --platform linux/arm/v7 \
             PROGRAMS='dropbear dropbearkey dbclient scp' \
             MULTI=1 STATIC=1 STRIP='' LDFLAGS='-static'
         strip dropbearmulti
+        # The container runs as root; hand the build tree back to the host user
+        # so its EXIT-trap rm -rf can clean it up (on a Linux CI runner the
+        # files would otherwise be undeletable root-owned).
+        chown -R \"\$HOST_UID:\$HOST_GID\" /src
     "
 
 mkdir -p "$OUT_DIR"
