@@ -20,13 +20,29 @@ mod payload_tests {
     #[test]
     fn setup_driver_installs_packages_before_persistence() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
-        let packages = driver.find("tv-pkg\" install").unwrap();
+        let packages = driver.find("tvpkg install").unwrap();
         let persistence = driver.find("persistence is deliberately last").unwrap();
         assert!(packages < persistence);
         assert!(driver.contains("setup-status=ok"));
         assert!(driver.contains("action=install") || driver.contains("ACTION=install"));
         assert!(driver.contains("chsmack"));
         assert!(driver.contains("authorized_keys"));
+    }
+
+    /// tv-authd's root role needs uid 0 with System::Privileged; the FDET
+    /// driver runs as uid 0 with "User", so tv-pkg must run from PID 1.
+    #[test]
+    fn setup_driver_runs_tv_pkg_with_the_root_role_label() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        assert!(driver.contains("-p SmackProcessLabel=System::Privileged \"$RUN/tv-pkg\""));
+        assert!(driver.contains("\"$@\" </dev/null"));
+        let code: Vec<&str> = driver
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        assert!(!code
+            .iter()
+            .any(|line| line.trim_start().starts_with("\"$RUN/tv-pkg\"")));
     }
 
     #[test]

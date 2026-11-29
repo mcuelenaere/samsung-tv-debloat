@@ -44,6 +44,15 @@ fail() {
     exit 1
 }
 
+# tv-authd serves the root role only to uid 0 with System::Privileged, but
+# this driver runs under FDET as uid 0 with the label "User", so a TPK install
+# through tv-authd is rejected. Run tv-pkg as a transient unit of PID 1, which
+# gets System::Privileged. </dev/null: this script itself arrives on stdin.
+tvpkg() {
+    systemd-run --quiet --wait --pipe --collect \
+        -p SmackProcessLabel=System::Privileged "$RUN/tv-pkg" "$@" </dev/null
+}
+
 sha_file() {
     sha256sum "$1" | cut -d ' ' -f 1
 }
@@ -131,8 +140,8 @@ fi
 # later updates use. The first package is Dropbear and tv-pkg support files.
 while read -r id path _ <&3; do
     [ -n "$id" ] || continue
-    "$RUN/tv-pkg" install "$ROOT/$path" $ADOPT || fail "tv-pkg install failed: $id"
-    "$RUN/tv-pkg" status "$id" >/dev/null || fail "installed component unhealthy: $id"
+    tvpkg install "$ROOT/$path" $ADOPT || fail "tv-pkg install failed: $id"
+    tvpkg status "$id" >/dev/null || fail "installed component unhealthy: $id"
     # The UI TPK is installed through tv-authd, so enroll trust as soon as the
     # daemon exists. Existing material is reused, never regenerated.
     if [ "$id" = tv-authd ]; then
@@ -195,7 +204,7 @@ done
 [ -e /run/tv-auth/ui-bin/tv-auth-ui ] || fail "UI alias is not mounted"
 while read -r id _ <&3; do
     [ -n "$id" ] || continue
-    "$RUN/tv-pkg" status "$id" >/dev/null || fail "post-install status failed: $id"
+    tvpkg status "$id" >/dev/null || fail "post-install status failed: $id"
 done 3<<EOF
 $(sed -n 's/^package //p' "$PLAN")
 EOF
