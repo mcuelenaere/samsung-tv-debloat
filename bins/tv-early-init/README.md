@@ -15,8 +15,9 @@ Small static handoff and recovery helper for the XKB early-boot research in
   then waits for PID 1 to be the real-systemd *inode*, because the wrapper's
   exe path is the cover path. After that it waits for the stock AT-HUB
   marker. On either deadline it requests a reboot directly through the kernel.
-  It has no systemd, network, SSH, or UI dependency. The 15 s and 180 s
-  defaults are placeholders until stock boots are measured.
+  It has no systemd, network, SSH, or UI dependency. Defaults are 15 s
+  and 180 s, against a measured stock boot of about 1.2 s to systemd and about
+  12 s to the marker (see the plan).
 
 The first TV validation is the separate marker-only XKB payload. A handoff must
 be one-shot disarmed and have a validated watchdog before it is considered.

@@ -4,8 +4,8 @@ if [ ! -e /opt/tv-suite/early-disabled ]; then
     _tv_early_dir=/opt/tv-suite/var
     /usr/bin/mkdir -p "$_tv_early_dir"
     {
-        /usr/bin/printf 'xkb_marker time=%s pid=%s ppid=%s\n' \
-            "$(/usr/bin/date +%s)" "$$" "$PPID"
+        /usr/bin/printf 'xkb_marker time=%s uptime=%s pid=%s ppid=%s\n' \
+            "$(/usr/bin/date +%s)" "$(/usr/bin/cat /proc/uptime)" "$$" "$PPID"
         /usr/bin/printf 'pid1_exe=%s\n' "$(/usr/bin/readlink /proc/1/exe)"
         # The handoff needs PID 1 to exec a System::Tools-labelled cover and
         # the watchdog to stat /proc/1/exe from this context: record both.
