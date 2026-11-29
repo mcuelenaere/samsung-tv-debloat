@@ -3,12 +3,11 @@
 *Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
-Status: **Phases 1 and 2 done on the TV (2026-11-29). Phase 3's offline
-part is done: tv-blockd generates the policy. The new tv-blockd is not
-deployed, and Phase 3 has not been tested on the TV. The cache input is stock
-(one-shot disarm), so a normal boot installs no early masks.
-`/opt/tv-suite/etc/early-policy` still holds the Phase 2 pilot entry. No
-further TV mutation or reboot is approved by this document.**
+Status: **Phases 1–3 done on the TV (2026-11-29). The generated 39-unit
+policy held through one armed boot. The tv-blockd that generates it is
+deployed on tv-living. The cache input is stock (one-shot disarm), so a
+normal boot still uses only tv-blockd's late masks. Phases 4–5 have not
+started. No further TV mutation or reboot is approved by this document.**
 
 ## Goal and boundaries
 
@@ -376,14 +375,47 @@ AMD/preload handling, status, and runtime drift reconciliation.
   its units but does not start them (nothing was recorded as stopped). They
   return at the next boot or on demand.
 
-TV test, when approved:
-1. Deploy the new tv-blockd and check that it writes the 40-mask policy.
-2. Rehearse the wrapper's test mode as label `_` against it.
-3. Arm the cache and reboot once.
-4. Check that the 40 units are `masked` with no start attempt, and that
-   `appbinary-manager` no longer hits the stop timeout.
-5. Check Home, networking, SSH, the suite, an option toggle that overlaps an
-   early mask, and `daemon-reexec`.
+### Phase 3 TV result (2026-11-29)
+
+Deployment:
+- tv-blockd was built with the normal `cross-build.sh gnueabi --locked`
+  against the TV sysroot (sha256 `240140d0…`). The blocked `zip` was not
+  needed.
+- It replaced `/opt/tv-suite/bin/tv-blockd` with the label kept
+  (`System::Shared`). Backups: `.tv-blockd.pre-phase3` and
+  `.early-policy.phase2`.
+- Its first reconcile logged `early policy: 39 masks` for `otn_lock`,
+  `telemetry` and `multiview_preload`. (The earlier "40" counted a phrase
+  from a code comment.)
+
+Rehearsal: as label `_`, the wrapper's test mode parsed all 39 lines and
+created 39 `/dev/null` links.
+
+Late-mask baseline (boot `689e6711…`): 7 of the 39 units were started before
+tv-blockd masked them: `was-background-update.path` and `.service`,
+`appbinary-manager`, `adagent-service`, `pisa-service.path`,
+`org.tizen.tv.sp-kpi` and `issue_report_agent`. Five of those ran a main
+process.
+
+Armed boot (`a6d6c052…`):
+- Evidence: hook `armed`; wrapper `policy masks=39 pid=1` then `handoff`;
+  watchdog `real_pid_detected` then `booted`. The cover was gone, PID 1 is
+  the stock inode, and the cache disarmed itself.
+- All 39 units are `masked`, with **zero start attempts** (no
+  `ConditionTimestamp` and no `InactiveExitTimestamp`) at both 20 s and
+  199 s.
+- `appbinary-manager` is `masked`, never started, `Result=success`. The
+  Phase 1 boot's stop timeout is gone.
+- Failed units at 199 s are the stock boot's list minus `adagent-service`,
+  which no longer fails because it never starts.
+- Toggling `multiview_preload` off unmasked
+  `com.samsung.tv.multiscreen.service` (the early link was removed, the unit
+  showed `loaded`) and regenerated a 38-mask policy. Switching it on again
+  re-masked the unit and restored 39 masks, with `errors: []` both times.
+- `systemctl daemon-reexec` re-exec'd the stock systemd with all 39 masks
+  intact.
+- Home, `eth0` networking, SSH, `tv-blockd`, `tv-patchd` and `tv-authd`
+  were all fine.
 
 ## Phase 4 — close the DNS window
 
