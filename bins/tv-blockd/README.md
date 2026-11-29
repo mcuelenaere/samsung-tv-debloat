@@ -70,15 +70,18 @@ Every 60 s, and right after each configuration change, it reconciles:
     (viewing history; Adaptive Volume learning),
     `com.samsung.tv.activity-inference-service`,
     `screen-analysis-service-manager` (the menu detector ACR uses; also AI
-    subtitle positioning) and `org.tizen.dseal.service`; closes
-    `org.tizen.dseal` (promotions) and `com.samsung.hitcomp` (dlog
-    recorder); kills `EdgeScraper` and `contents-ott-detector`; the
-    `/tmp/eltlaunch.cond` brake. `data-service` (DLF, the event-log hub
-    behind libCLogger) and `tvs-ht` (diagnostic dumps, which starts
-    hitcomp) keep running: their bus names are D-Bus activatable, so with
-    the unit masked every caller waits out the 25 s timeout, and about a
-    hundred programs log through data-service (tested on tv-living,
-    2026-11-30).
+    subtitle positioning), `org.tizen.dseal.service`, `data-service` (DLF,
+    the event-log hub behind libCLogger) and `tvs-ht` (diagnostic dumps,
+    which starts hitcomp) with their `.busname` units
+    (`org.tizen.tv.logger`, `org.tizen.tv.dataservice`,
+    `com.samsung.ht.IControl`); closes `org.tizen.dseal` (promotions) and
+    `com.samsung.hitcomp` (dlog recorder); kills `EdgeScraper` and
+    `contents-ott-detector`; the `/tmp/eltlaunch.cond` brake. The
+    `.busname` units matter: systemd holds those D-Bus activatable names
+    and queues calls for the service, so with only the service masked
+    every caller (about a hundred programs log through data-service) waits
+    out the 25 s D-Bus timeout; with them stopped too, calls fail in
+    ~25 ms (tested on tv-living, 2026-11-30).
   - **airplay** (off): `com.samsung.tv.airplay-service(-2)` `.service` and
     `.path`; closes `com.samsung.tv.airplay-app(-2)`. iPhones and Macs can no
     longer cast to the TV.
