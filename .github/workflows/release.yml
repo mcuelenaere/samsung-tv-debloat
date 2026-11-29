@@ -1,0 +1,170 @@
+name: Release
+
+# Manual: a release pins two human decisions the workflow can't infer — the
+# version string and the exact reviewed TV firmware build the setup bundle is
+# validated against (TARGET_BUILD). Dispatch from the ref you want to ship.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, e.g. 0.1.0 (tag becomes v<version>)
+        required: true
+      target_build:
+        description: Exact reviewed firmware build for the setup bundle (TARGET_BUILD)
+        required: true
+      draft:
+        description: Create the release as a draft
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # dropbear and the musl --help smoke tests run armv7 containers.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            6.0.x
+            3.1.x
+
+      # Static musl daemons/CLIs. Each build-armv7.sh installs into its out/.
+      - run: bins/tv-authd/build-armv7.sh
+      - run: bins/tv-auth-cli/build-armv7.sh
+      - name: Build tv-pkg (musl)
+        run: |
+          toolchain/cross-build.sh musl build --locked --release -p tv-pkg
+          install -D -m0755 \
+            target/cross-musl/armv7-unknown-linux-musleabihf/release/tv-pkg \
+            bins/tv-pkg/out/tv-pkg
+
+      # Soft-float gnueabi EFL/tv-tizen binaries. No TV sysroot on the runner,
+      # so cross-build.sh links against the committed stubs.
+      - run: bins/tv-auth-popupd/build-armv7.sh
+      - run: bins/tv-blockd/build-armv7.sh
+      - run: bins/tv-patchd/build-armv7.sh
+      - run: bins/tv-auth-ui/build-ui.sh
+
+      # Third-party static armv7 dropbear.
+      - run: third_party/dropbear/build-dropbear.sh
+
+      # Managed FDET payloads: net6.0 (modern) and netcoreapp3.1 (legacy).
+      - name: Build FDET payloads
+        working-directory: rooting/payloads/fdet
+        run: |
+          build() { # <csproj> <framework> <out-subdir>
+            dotnet build "$1" -c Release -f "$2" -o "bin/$2"
+            install -D -m0755 "bin/$2/FdetProbe.dll" "out/$3/FdetProbe.dll"
+            install -D -m0644 "bin/$2/FdetProbe.runtimeconfig.json" \
+              "out/$3/FdetProbe.runtimeconfig.json"
+          }
+          build FdetProbe.csproj net6.0 modern
+          build FdetProbe31.csproj netcoreapp3.1 legacy
+
+      - name: Assemble setup bundle
+        env:
+          TARGET_BUILD: ${{ inputs.target_build }}
+        run: rooting/build-suite-bundle.sh --output "$RUNNER_TEMP/setup-bundle"
+
+      # Linux x86_64 host CLIs.
+      - name: Build host CLIs (linux-x86_64)
+        run: |
+          cargo build --locked --release -p tv
+          cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
+
+      - name: Stage release files
+        run: |
+          mkdir artifacts
+          tar -C "$RUNNER_TEMP" -czf "artifacts/tv-suite-${{ inputs.version }}-setup-bundle.tar.gz" setup-bundle
+          install -m0755 target/release/tv artifacts/tv-linux-x86_64
+          install -m0755 rooting/target/release/tv-root artifacts/tv-root-linux-x86_64
+          install -m0755 rooting/target/release/tv-setup artifacts/tv-setup-linux-x86_64
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: artifacts/*
+          if-no-files-found: error
+
+  host-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            rooting
+      - name: Build host CLIs (macos-arm64)
+        run: |
+          cargo build --locked --release -p tv
+          cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
+          mkdir artifacts
+          install -m0755 target/release/tv artifacts/tv-macos-arm64
+          install -m0755 rooting/target/release/tv-root artifacts/tv-root-macos-arm64
+          install -m0755 rooting/target/release/tv-setup artifacts/tv-setup-macos-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-macos
+          path: artifacts/*
+          if-no-files-found: error
+
+  host-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            rooting
+      - name: Build host CLIs (windows-x86_64)
+        shell: bash
+        run: |
+          cargo build --locked --release -p tv
+          cargo build --locked --release --manifest-path rooting/Cargo.toml -p tv-root-cli -p tv-setup
+          mkdir artifacts
+          install -m0755 target/release/tv.exe artifacts/tv-windows-x86_64.exe
+          install -m0755 rooting/target/release/tv-root.exe artifacts/tv-root-windows-x86_64.exe
+          install -m0755 rooting/target/release/tv-setup.exe artifacts/tv-setup-windows-x86_64.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-windows
+          path: artifacts/*
+          if-no-files-found: error
+
+  release:
+    needs: [bundle, host-macos, host-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ./* | sort -k2 > SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ inputs.version }}"
+          git tag "$tag"
+          git push origin "$tag"
+          gh release create "$tag" \
+            ${{ inputs.draft && '--draft' || '' }} \
+            --title "$tag" \
+            --notes "Setup bundle built for firmware \`${{ inputs.target_build }}\`. Install with \`tv setup\`; see README." \
+            dist/*
