@@ -423,9 +423,16 @@ impl<A: Clone + PartialEq> Screen<A> {
         } else {
             ("Press BACK to return to".to_owned(), parent)
         };
-        unsafe {
-            kit::set_text_value(self.back_hint[0].raw, &first);
-            kit::set_text_value(self.back_hint[1].raw, &second);
+        for (hint, text) in self.back_hint.iter_mut().zip([&first, &second]) {
+            unsafe { kit::set_text_value(hint.raw, text) };
+            // The ellipsis is worked out on resize, not on a text change:
+            // shrink it so apply()'s place() resizes it back.
+            hint.place(Bounds {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            });
         }
         self.apply();
     }
