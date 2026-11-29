@@ -1603,15 +1603,6 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             ),
             config["app_preload"] == true,
         ),
-        switch(
-            "home_preload",
-            "Don't preload Samsung Home",
-            &format!(
-                "Frees memory; Samsung Home opens a little slower. Best with Custom Home on{}",
-                usage("home_preload")
-            ),
-            config["home_preload"] == true,
-        ),
     ]));
     blocks.push(Block::Section("Permanent changes".into()));
     blocks.push(Block::Paragraph {
@@ -1667,6 +1658,8 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             "frees memory; the microphone button stops working",
         ),
     ]));
+    // Home: tv-patchd's Custom Home (when it answers), then tv-blockd's.
+    let mut home = Vec::new();
     if let Some(patch) = patch {
         let on = patch["config"]["tizentube"] == true;
         let version = patch["script"]["version"].as_str().unwrap_or("?");
@@ -1700,14 +1693,24 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             update,
         ]));
         let custom = patch["config"]["custom_home"] == true;
-        blocks.push(Block::Section("Home".into()));
-        blocks.push(Block::Rows(vec![switch(
+        home.push(switch(
             "patch:custom_home",
             "Custom Home",
             "The Home key opens the dock over what is playing: apps, Up for inputs, Down for Settings",
             custom,
-        )]));
+        ));
     }
+    home.push(switch(
+        "home_preload",
+        "Don't preload Samsung Home",
+        &format!(
+            "Frees memory; Samsung Home opens a little slower. Best with Custom Home on{}",
+            usage("home_preload")
+        ),
+        config["home_preload"] == true,
+    ));
+    blocks.push(Block::Section("Home".into()));
+    blocks.push(Block::Rows(home));
     let mut undo = Row::text(
         "Undo all changes",
         "Everything above back as it was, permanent changes included",

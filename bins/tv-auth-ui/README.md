@@ -134,15 +134,16 @@ running, what the Home key opens), any daemon error, then sections:
 - **Blocking**: `tv-blockd`'s host blocking switch, with each built-in host
   group as a chip under it (dimmed while blocking is off);
 - **Updates and telemetry**: the auto-update lock and telemetry;
-- **Background services**: AirPlay, the Multi View, streaming app and
-  Samsung Home preloads;
+- **Background services**: AirPlay, the Multi View and streaming app
+  preloads;
 - **Permanent changes**: **Disable HbbTV**, **Disable ACR**, **Disable
   targeted ads**, **Turn off voice and Bixby**, under a warning that they outlive a reboot and TV suite;
   each subtitle starts with "Permanent" and says whether the app is
   disabled, running normally, or not on this TV;
 - **YouTube** (`tv-patchd`): **TizenTube** and **Update TizenTube**;
-- **Home**: **Custom Home** (`custom_home`; the Home key opens the dock
-  below, or Samsung's Home again);
+- **Home**: **Custom Home** (`custom_home`, tv-patchd; the Home key opens the
+  dock below, or Samsung's Home again) and **Don't preload Samsung Home**
+  (`home_preload`, tv-blockd; shown even when tv-patchd does not answer);
 - **Reset**: **Undo all changes** sends `undo` to tv-blockd and tv-patchd:
   everything off, and what they changed put back.
 
