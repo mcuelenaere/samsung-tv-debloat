@@ -35,6 +35,17 @@ extern "C" {
 #[link(name = "aul")]
 extern "C" {
     fn aul_app_is_running(app_id: *const c_char) -> c_int;
+    fn aul_app_get_status_bypid(pid: c_int) -> c_int;
+}
+
+/// `aul_app_get_status_bypid` values (aul.h `STATUS_*`).
+pub const STATUS_FOCUS: i32 = 2;
+pub const STATUS_VISIBLE: i32 = 3;
+pub const STATUS_BG: i32 = 4;
+
+/// amd's lifecycle status of `pid`; negative when it is not an app.
+pub fn status(pid: i32) -> i32 {
+    unsafe { aul_app_get_status_bypid(pid) }
 }
 
 /// Ask `amd` to launch (or resume) `app_id`.
