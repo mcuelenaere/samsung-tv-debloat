@@ -53,9 +53,14 @@ fail() {
 # this driver runs under FDET as uid 0 with the label "User", so a TPK install
 # through tv-authd is rejected. Run tv-pkg as a transient unit of PID 1, which
 # gets System::Privileged. </dev/null: this script itself arrives on stdin.
+# Packages' undo commands run /run/opt/tv-suite/bin/<daemon>, the same private
+# bind of /opt/tv-suite/bin the daemon units use (UEP refuses ELFs in /opt);
+# the leading "-" skips it on a fresh TV where the directory is not there yet.
 tvpkg() {
     systemd-run --quiet --wait --pipe --collect \
-        -p SmackProcessLabel=System::Privileged "$RUN/tv-pkg" "$@" </dev/null
+        -p SmackProcessLabel=System::Privileged \
+        -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
+        "$RUN/tv-pkg" "$@" </dev/null
 }
 
 sha_file() {
