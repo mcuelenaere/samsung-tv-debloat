@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Container PID 1 for handoff-docker.sh: installs the one-shot XKB payload at
+# its real TV paths, then mirrors init.wrapper (background keymap eval, short
+# delay, exec systemd). Never run on a host or TV.
+set -eu
+bin=/src/target/early-init/host-test
+mkdir -p /opt/tv-suite/early /opt/tv-suite/etc /usr/lib/systemd /var/lib/xkb
+cp "$bin/tv-early-init" /src/rooting/payloads/early/xkb-handoff-once.sh /opt/tv-suite/early/
+cp "$bin/real-init" /usr/lib/systemd/systemd
+echo 20260224_181045 > /opt/tv-suite/early/cache_version.orig
+echo "0'; . /opt/tv-suite/early/xkb-handoff-once.sh; _current_keymap_version=\$_current_build_version; #" \
+    > /var/lib/xkb/cache_version.txt
+ln -s /run/booted /run/at-hub-boot.log
+
+hook_delay=0 no_exec=
+case $CASE in
+    handoff) echo 'mask dlogutil.service' > /opt/tv-suite/etc/early-policy ;;
+    late) hook_delay=1.5 ;;
+    disarm-fail) rm /opt/tv-suite/early/cache_version.orig ;;
+    stop) touch /opt/tv-suite/early-disabled ;;
+    hang) no_exec=1 ;;
+esac
+
+export WORK=/run
+export COLLECT='
+    v=/opt/tv-suite/var
+    cp /run/real-ran /var/lib/xkb/cache_version.txt $v/
+    grep -E " /usr/lib/systemd/systemd | /run/tv-suite/" /proc/self/mountinfo > $v/mounts
+    readlink /run/systemd/system/dlogutil.service > $v/mask
+    test -e /run/tv-suite/early-handoff && touch $v/handoff-marker
+    true'
+
+# keymap_update.sh, reduced to the eval that consumes the cache value.
+(
+    set +eu
+    sleep "$hook_delay"
+    _tizen_keymap_version=$(cat /var/lib/xkb/cache_version.txt)
+    _current_build_version=20260224_181045
+    eval "_current_keymap_version='${_tizen_keymap_version}'"
+    echo "keymap=$_current_keymap_version" >> /opt/tv-suite/var/keymap.out
+) &
+sleep 0.5
+[ -n "$no_exec" ] && exec sleep 60
+# init.wrapper passes no args; daemon-reexec does. Prove they are forwarded.
+exec /usr/lib/systemd/systemd --system --deserialize 7

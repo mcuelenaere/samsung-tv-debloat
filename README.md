@@ -187,6 +187,7 @@ bins/
   tv-auth-popupd/   persistent prompt/toast overlay
   tv-auth-ui/       org.tvauth.ui manager TPK
   tv-blockd/        hosts/telemetry/OTN blocker
+  tv-early-init/    pre-systemd handoff and recovery helper (research)
   tv-patchd/        TizenTube proxy
 crates/
   tv-proto/         tv-authd wire protocol and clients
@@ -258,12 +259,14 @@ user accepts the fingerprint prompt on the TV.
 
 ### TV builds
 
-TV builds run in pinned Rust 1.89 containers through `toolchain/cross-build.sh`:
+TV builds run in pinned Rust 1.89 containers through `toolchain/cross-build.sh`
+(except the dependency-free `tv-early-init`, which invokes `rustc` directly):
 
 ```sh
 toolchain/sysroot/fetch-tv-sysroot.sh   # TV_HOST=root@<tv>; needed for gnueabi
 bins/tv-authd/build-armv7.sh            # musl
 bins/tv-auth-cli/build-armv7.sh         # musl
+bins/tv-early-init/build-armv7.sh       # musl, direct rustc
 bins/tv-auth-popupd/build-armv7.sh      # gnueabi
 bins/tv-auth-ui/build-ui.sh             # gnueabi + unsigned TPK
 bins/tv-blockd/build-armv7.sh           # gnueabi

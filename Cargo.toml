@@ -14,6 +14,7 @@ default-members = [
     "bins/tv-bundle",
     "bins/tv-authd",
     "bins/tv-auth-cli",
+    "bins/tv-early-init",
     "bins/tv-sdb",
     "bins/tv-pkg",
 ]
