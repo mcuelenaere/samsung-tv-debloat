@@ -511,7 +511,10 @@ fn reconcile_early_policy(config: &Config, report: &mut Report) {
     match written {
         Ok(()) => log(&format!(
             "early policy: {} masks",
-            policy.lines().filter(|line| line.starts_with("mask ")).count()
+            policy
+                .lines()
+                .filter(|line| line.starts_with("mask "))
+                .count()
         )),
         Err(error) => report.errors.push(format!("early policy: {error}")),
     }
@@ -714,7 +717,9 @@ impl Daemon {
             }
             let _ = fs::set_permissions(HOSTS_FILE, fs::Permissions::from_mode(0o644));
             if let Err(error) = save_early_hosts(&content) {
-                report.errors.push(format!("write {}: {error}", services::EARLY_HOSTS));
+                report
+                    .errors
+                    .push(format!("write {}: {error}", services::EARLY_HOSTS));
             }
             self.written_hosts = Some(content);
         }

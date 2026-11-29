@@ -21,8 +21,10 @@ fn main() {
         }
         // Explicit test mode with overridable paths.
         Some("handoff") => {
-            let mut config = HandoffConfig::default();
-            config.argv = vec![argv[0].clone()];
+            let mut config = HandoffConfig {
+                argv: vec![argv[0].clone()],
+                ..HandoffConfig::default()
+            };
             if let Err(error) = parse_handoff(&mut config, rest) {
                 // Exiting PID 1 panics the kernel: fail open with defaults.
                 if !pid1 {
