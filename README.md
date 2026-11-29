@@ -107,7 +107,8 @@ named in the release notes.
 ```
 
 `--key` is optional. It authorizes that public key for root SSH. Setup takes
-up to a few minutes and ends with `setup=ok`. Re-running it is how you update.
+up to a few minutes and ends with `setup=ok`. Reboot the TV once afterwards:
+Samsung Home only adds **TV suite** to Apps after a restart. Re-running it is how you update.
 It leaves unchanged components alone and is meant to keep your settings, grants
 and keys.
 

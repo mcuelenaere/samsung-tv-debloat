@@ -63,6 +63,9 @@ fn run() -> Result<(), String> {
         println!("component={package}");
     }
     println!("setup=ok");
+    // Samsung Home reloads its Apps list only at boot after an install made
+    // outside its own store (verified on tv-living).
+    println!("Reboot the TV once so Samsung Home lists TV suite under Apps.");
     Ok(())
 }
 
