@@ -36,8 +36,9 @@ bundle targets **one exact firmware build**, named in its release notes, and
 The TV's Settings menu only shows a shortened version number. Step 4 below
 prints the full build ID.
 
-If Vetro is installed, uninstall it first. Its blocker and tv-blockd fight
-over `/etc/hosts`.
+If Vetro is installed, use its "Restore the TV" and uninstall it first: its
+blocker and tv-blockd fight over `/etc/hosts`, so `tv setup` refuses to run
+while Vetro is present.
 
 ## Quick start
 

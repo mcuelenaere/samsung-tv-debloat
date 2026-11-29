@@ -87,6 +87,12 @@ for expected_line in $(sed -n 's/^verify //p' "$PLAN"); do
     [ "$(sha_file "$ROOT/$path")" = "$expected" ] || fail "staged hash mismatch: $path"
 done
 
+# Vetro's blocker and tv-blockd both rewrite /etc/hosts and fight over it,
+# and Vetro's root runtime overlaps this suite. Refuse before changing anything.
+if [ -e /opt/usr/apps/vetrotvapp ] || [ -e /opt/vetro ]; then
+    fail "Vetro is installed; restore the TV from Vetro and uninstall it, then rerun setup"
+fi
+
 mkdir -p /opt/tv-suite/bin /opt/tv-suite/etc /opt/tv-suite/var
 mkdir -p /opt/tv-auth /opt/tv-sshd /opt/tv-units
 chmod 711 /opt/tv-auth

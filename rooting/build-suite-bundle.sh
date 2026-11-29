@@ -57,10 +57,8 @@ install -m 0644 "$REPO/bins/tv-patchd/systemd/tv-patchd.service" "$SRC/tv-patchd
 install -m 0644 "$REPO/bins/tv-authd/systemd/tv-authd.service" "$SRC/tv-authd.service"
 install -m 0644 "$REPO/bins/tv-auth-popupd/systemd/tv-auth-popupd.service" "$SRC/tv-auth-popupd.service"
 install -m 0644 "$HERE/payloads/persistence/dropbear.service" "$SRC/dropbear.service"
-[ -f "$REPO/bins/tv-blockd/etc/blockd.json" ] &&
-    install -m 0644 "$REPO/bins/tv-blockd/etc/blockd.json" "$SRC/blockd.json" || printf "{}\n" > "$SRC/blockd.json"
-[ -f "$REPO/bins/tv-patchd/etc/patchd.json" ] &&
-    install -m 0644 "$REPO/bins/tv-patchd/etc/patchd.json" "$SRC/patchd.json" || printf "{}\n" > "$SRC/patchd.json"
+# blockd.json and patchd.json are user settings, not package content: the
+# daemons create them with defaults, and tv-pkg must never own or reset them.
 install -m 0644 "$REPO/bins/tv-auth-ui/out/org.tvauth.ui-0.1.0.tpk" "$SRC/org.tvauth.ui-0.1.0.tpk"
 
 cargo build --manifest-path "$REPO/Cargo.toml" -p tv-bundle >/dev/null

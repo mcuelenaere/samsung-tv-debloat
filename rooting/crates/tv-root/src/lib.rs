@@ -30,6 +30,65 @@ mod payload_tests {
     }
 
     #[test]
+    fn setup_driver_refuses_vetro_before_changing_anything() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let vetro = driver.find("/opt/usr/apps/vetrotvapp").unwrap();
+        let first_change = driver.find("mkdir -p /opt/tv-suite").unwrap();
+        assert!(vetro < first_change);
+    }
+
+    /// Each unit's `ExecStart=/run/opt/...` is a bind mount of `/opt/...`, so
+    /// the binary it runs must be a file its own package installs.
+    #[test]
+    fn units_run_the_binary_their_package_installs() {
+        let pairs = [
+            (
+                include_str!("../../../packages/tv-dropbear.json"),
+                include_str!("../../../payloads/persistence/dropbear.service"),
+            ),
+            (
+                include_str!("../../../packages/tv-authd.json"),
+                include_str!("../../../../bins/tv-authd/systemd/tv-authd.service"),
+            ),
+            (
+                include_str!("../../../packages/tv-auth-popupd.json"),
+                include_str!("../../../../bins/tv-auth-popupd/systemd/tv-auth-popupd.service"),
+            ),
+            (
+                include_str!("../../../packages/tv-blockd.json"),
+                include_str!("../../../../bins/tv-blockd/systemd/tv-blockd.service"),
+            ),
+            (
+                include_str!("../../../packages/tv-patchd.json"),
+                include_str!("../../../../bins/tv-patchd/systemd/tv-patchd.service"),
+            ),
+        ];
+        for (spec, unit) in pairs {
+            let exec = unit
+                .lines()
+                .find_map(|line| line.strip_prefix("ExecStart=/run"))
+                .and_then(|rest| rest.split_whitespace().next())
+                .unwrap();
+            assert!(
+                spec.contains(&format!("\"destination\": \"{exec}\"")),
+                "{exec} is not installed by {spec}"
+            );
+        }
+    }
+
+    /// Settings are the daemons' own files. A package that owned them would
+    /// reset them on install and report them modified after every change.
+    #[test]
+    fn packages_never_own_settings() {
+        for spec in [
+            include_str!("../../../packages/tv-blockd.json"),
+            include_str!("../../../packages/tv-patchd.json"),
+        ] {
+            assert!(!spec.contains("/opt/tv-suite/etc/"), "{spec}");
+        }
+    }
+
+    #[test]
     fn reviewed_order_puts_persistence_outside_tvpkg() {
         let order = include_str!("../../../packages/package-order.txt");
         let ids: Vec<&str> = order
