@@ -136,7 +136,7 @@ running, what the Home key opens), any daemon error, then sections:
 - **Updates and telemetry**: the auto-update lock and telemetry;
 - **Background services**: AirPlay and the Multi View preload;
 - **Permanent changes**: **Disable HbbTV**, **Disable ACR**, **Disable
-  targeted ads**, under a warning that they outlive a reboot and TV suite;
+  targeted ads**, **Turn off voice and Bixby**, under a warning that they outlive a reboot and TV suite;
   each subtitle starts with "Permanent" and says whether the app is
   disabled, running normally, or not on this TV;
 - **YouTube** (`tv-patchd`): **TizenTube** and **Update TizenTube**;
@@ -171,7 +171,7 @@ refreshed every 3 s from tv-blockd's `system` request while the tab is open:
   naming it; failed ones with why in words).
 
 A purpose's page has the tweaks that switch parts of it off (AirPlay, the
-preloads, HbbTV, telemetry, ACR, ads, auto-update; the same settings as the
+preloads, HbbTV, telemetry, ACR, ads, voice, auto-update; the same settings as the
 Tweaks tab), then each running program with one sentence on what it does
 and what it uses, then what TV suite keeps stopped there. A program's page
 says what it does, what it uses and whether it runs; **Technical details**

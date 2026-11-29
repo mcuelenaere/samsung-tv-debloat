@@ -355,6 +355,7 @@ fn tweak(key: &str) -> &'static str {
         "disable_hbbtv" => "Disable HbbTV",
         "disable_acr" => "Disable ACR",
         "disable_ads" => "Disable targeted ads",
+        "disable_voice" => "Turn off voice and Bixby",
         _ => "a tweak",
     }
 }
@@ -656,6 +657,10 @@ fn tweak_switch(key: &str) -> (&'static str, &'static str) {
         "disable_ads" => (
             "Disable targeted ads (permanent)",
             "Samsung's ad-targeting service",
+        ),
+        "disable_voice" => (
+            "Turn off voice and Bixby (permanent)",
+            "Frees memory; the microphone button stops working; Voice Guide keeps talking",
         ),
         "otn_lock" => (
             "Keep automatic updates off",

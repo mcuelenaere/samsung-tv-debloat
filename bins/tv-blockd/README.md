@@ -69,6 +69,33 @@ Every 60 s, and right after each configuration change, it reconciles:
     Samsung TV Plus on this firmware.
   - **disable_acr**: `com.samsung.tv.acr`.
   - **disable_ads**: `com.samsung.tv.targeted-ad-service`.
+  - **disable_voice**: everything behind the microphone button and Bixby:
+    `org.tizen.voice-app` (the button's handler), `org.tizen.voice-client`,
+    `com.samsung.tv.vif` (voice framework), `org.tizen.multi-assistant-service`
+    (assistant choice), `com.samsung.tv.bixbycapsuleviewer` (Bixby's answers),
+    `com.samsung.tv.bixby-prov` (Bixby setup), `com.samsung.tv.farfieldvoice`
+    (the TV's own microphone), `com.samsung.tv.ondevice-voice` (offline
+    commands) and `com.samsung.tv.action-planner-service`. Closing them does
+    not hold, so this is permanent: vif, the assistant service, bixby-prov,
+    ondevice-voice and action-planner are amd on-boot and auto-restart apps
+    (amd starts a closed one again within seconds; only
+    `aul_terminate_pid_without_restart` keeps one down), and tvctx-manager
+    relaunches voice-app whenever it stops (`voice-app.recovery` in
+    `/etc/tvctx-manager/appctx-config.json`), which then starts voice-client
+    and text to speech again (tested on tv-living, 2026-11-29). systemd starts
+    voice-app's preload (`org.tizen.voice-app.service`), the assistant service
+    and, through `.path` units, the far-field and on-device services. A
+    disabled app is refused by amd whoever asks. Switching the option off
+    starts the on-boot apps and restarts `org.tizen.voice-app.service` and
+    `com.samsung.tv.farfieldvoice.service` (its conditions skip TVs without a
+    far-field microphone); voice-client and the Bixby viewer start on demand.
+    Text to speech (`org.tizen.tts-engine-vd`, Voice Guide) is left alone.
+    With it on, the remote's microphone button does nothing (no message, no
+    crash) and Home and text to speech keep running; switched off, all nine
+    come back and the button answers again (tested on tv-living,
+    2026-11-29). They took 53 MB of RSS and 31 MB of swap at the switch,
+    about 127 MB of RSS before any of it was swapped. `aifw-msf-service` and
+    `aifw-data-manager` (Samsung's AI framework) are not voice-only and stay.
 
   On tv-living the services the defaults stop took about 23 MB of RSS and
   27 MB of swap; AirPlay and the Multi View preload about 17 + 28 and
@@ -91,9 +118,6 @@ which outlived a reboot without tv-blockd. Every pass removes any such file
 or directory that `changes.json` records as tv-blockd's (on tv-living: four,
 on 2026-11-11).
 
-Not done: voice apps (Bixby and friends) are also restarting service apps,
-but which can go without breaking the remote's microphone is untested.
-
 ## Configuration
 
 `/opt/tv-suite/etc/blockd.json`, created with defaults on first start:
@@ -109,7 +133,7 @@ but which can go without breaking the remote's microphone is untested.
 | `airplay` | `false` | turn off the AirPlay receiver |
 | `multiview_preload` | `false` | don't preload Multi View |
 | `app_preload` | `false` | don't preload streaming apps |
-| `disable_hbbtv`, `disable_acr`, `disable_ads` | `false` | permanent app disables |
+| `disable_hbbtv`, `disable_acr`, `disable_ads`, `disable_voice` | `false` | permanent app disables |
 
 ## Control
 

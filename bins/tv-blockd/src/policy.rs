@@ -180,6 +180,9 @@ pub struct Config {
     pub disable_acr: bool,
     #[serde(default)]
     pub disable_ads: bool,
+    /// Bixby, the other assistants and the microphone button's voice apps.
+    #[serde(default)]
+    pub disable_voice: bool,
 }
 
 impl Config {
@@ -193,6 +196,7 @@ impl Config {
             "disable_hbbtv" => self.disable_hbbtv,
             "disable_acr" => self.disable_acr,
             "disable_ads" => self.disable_ads,
+            "disable_voice" => self.disable_voice,
             _ => false,
         }
     }
@@ -329,7 +333,12 @@ mod tests {
         // The services that break features are opt-in.
         assert!(!config.airplay && !config.multiview_preload && !config.app_preload);
         // Nothing permanent unless asked for.
-        assert!(!config.disable_hbbtv && !config.disable_acr && !config.disable_ads);
+        assert!(
+            !config.disable_hbbtv
+                && !config.disable_acr
+                && !config.disable_ads
+                && !config.disable_voice
+        );
         assert!(
             config.service("telemetry")
                 && !config.service("airplay")

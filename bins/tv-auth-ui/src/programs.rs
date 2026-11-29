@@ -89,6 +89,7 @@ impl Group {
             Group::Apps => &["app_preload"],
             Group::Tv => &["multiview_preload", "disable_hbbtv"],
             Group::Phones => &["airplay"],
+            Group::Voice => &["disable_voice"],
             Group::Tracking => &["telemetry", "disable_acr", "disable_ads"],
             Group::Updates => &["otn_lock"],
             _ => &[],
@@ -369,6 +370,7 @@ mod tests {
                         "telemetry",
                         "disable_acr",
                         "disable_ads",
+                        "disable_voice",
                         "otn_lock"
                     ]
                     .contains(key),

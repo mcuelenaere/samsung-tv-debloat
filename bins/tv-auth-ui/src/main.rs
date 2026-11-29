@@ -1629,6 +1629,11 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             "Disable targeted ads",
             "Samsung's ad-targeting service",
         ),
+        permanent(
+            "disable_voice",
+            "Turn off voice and Bixby",
+            "frees memory; the microphone button stops working",
+        ),
     ]));
     if let Some(patch) = patch {
         let on = patch["config"]["tizentube"] == true;

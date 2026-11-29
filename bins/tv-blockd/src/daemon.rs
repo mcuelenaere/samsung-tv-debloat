@@ -125,14 +125,19 @@ const SERVICES: &[Services] = &[
 /// Permanent options: service apps that amd restarts, disabled in pkgmgr's
 /// database with `pkgcmd -D --global`. That outlives a reboot and tv-blockd,
 /// so `Changes::disabled` records each app tv-blockd disabled; switching the
-/// option off enables and starts exactly those. Apps missing on a TV are
-/// skipped.
+/// option off enables exactly those and runs `start`. Apps missing on a TV
+/// are skipped.
 struct Disable {
     key: &'static str,
     apps: &'static [&'static str],
     /// Closed once after the disable (nothing starts them again).
     close: &'static [&'static str],
+    /// Commands that start the apps again after they are enabled, the way
+    /// the TV starts them at boot.
+    start: &'static [&'static [&'static str]],
 }
+
+const APP_LAUNCHER: &str = "/usr/bin/app_launcher";
 
 const DISABLES: &[Disable] = &[
     Disable {
@@ -140,16 +145,57 @@ const DISABLES: &[Disable] = &[
         key: "disable_hbbtv",
         apps: &["org.tizen.hbbtv-service"],
         close: &["org.tizen.hbbtv"],
+        start: &[&[APP_LAUNCHER, "-s", "org.tizen.hbbtv-service"]],
     },
     Disable {
         key: "disable_acr",
         apps: &["com.samsung.tv.acr"],
         close: &[],
+        start: &[&[APP_LAUNCHER, "-s", "com.samsung.tv.acr"]],
     },
     Disable {
         key: "disable_ads",
         apps: &["com.samsung.tv.targeted-ad-service"],
         close: &[],
+        start: &[&[APP_LAUNCHER, "-s", "com.samsung.tv.targeted-ad-service"]],
+    },
+    Disable {
+        // Closing these does not hold: amd restarts the auto-restart ones,
+        // starts the on-boot ones at every boot, and tvctx-manager relaunches
+        // voice-app the moment it stops ("voice-app.recovery" in
+        // /etc/tvctx-manager/appctx-config.json). A disabled app is refused
+        // by amd, whoever asks. Text to speech (Voice Guide) stays.
+        key: "disable_voice",
+        apps: &[
+            "org.tizen.voice-app",
+            "org.tizen.voice-client",
+            "com.samsung.tv.vif",
+            "org.tizen.multi-assistant-service",
+            "com.samsung.tv.bixbycapsuleviewer",
+            "com.samsung.tv.bixby-prov",
+            "com.samsung.tv.farfieldvoice",
+            "com.samsung.tv.ondevice-voice",
+            "com.samsung.tv.action-planner-service",
+        ],
+        close: &[],
+        // The on-boot ones, then voice-app's preload and the far-field
+        // service through their units (whose conditions skip TVs without a
+        // far-field microphone). voice-client and the Bixby viewer are
+        // started on demand.
+        start: &[
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.vif"],
+            &[APP_LAUNCHER, "-s", "org.tizen.multi-assistant-service"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.action-planner-service"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.bixby-prov"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.ondevice-voice"],
+            &[
+                "/usr/bin/systemctl",
+                "restart",
+                "--no-block",
+                "org.tizen.voice-app.service",
+                "com.samsung.tv.farfieldvoice.service",
+            ],
+        ],
     },
 ];
 
@@ -510,6 +556,7 @@ impl Daemon {
                     disable_hbbtv: false,
                     disable_acr: false,
                     disable_ads: false,
+                    disable_voice: false,
                     ..self.config.clone()
                 };
                 self.apply(config)
@@ -947,6 +994,7 @@ impl Daemon {
             }
             let wanted = self.config.service(disable.key);
             let mut closed = false;
+            let mut enabled = false;
             for app in present {
                 let disabled = states[app];
                 let ours = self.changes.disabled.iter().any(|known| known == app);
@@ -970,14 +1018,18 @@ impl Daemon {
                             states.insert(app.to_owned(), false);
                             self.changes.disabled.retain(|known| known != app);
                             self.changes.save();
-                            let _ = Command::new("/usr/bin/app_launcher")
-                                .args(["-s", app])
-                                .output();
-                            log(&format!("{}: enabled and started {app}", disable.key));
+                            log(&format!("{}: enabled {app}", disable.key));
+                            enabled = true;
                         }
                         Err(error) => report.errors.push(error.to_string()),
                     }
                 }
+            }
+            if enabled {
+                for command in disable.start {
+                    let _ = Command::new(command[0]).args(&command[1..]).output();
+                }
+                log(&format!("{}: started its apps again", disable.key));
             }
             if closed {
                 for app in disable.apps.iter().chain(disable.close) {
