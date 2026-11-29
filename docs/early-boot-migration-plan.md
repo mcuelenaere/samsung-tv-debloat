@@ -125,10 +125,42 @@ pid1_exe_stat=45843:61904 systemd_stat=45843:4704
 - After the run, the cache input was rewritten in place from the backup, with
   the same inode, mode, label and mtime.
 
+#### Step 4 rehearsal without reboot (2026-11-29)
+
+Setup:
+- The ARMv7 `tv-early-init` (sha256 `6b119f16…`) is installed at
+  `/opt/tv-suite/early/tv-early-init` with label `System::Tools`, the same as
+  stock systemd.
+- Every run used `capsh --drop=cap_sys_boot`, so no run could reboot the TV,
+  and the boot ID did not change.
+- Evidence is kept in `/opt/tv-suite/var/rehearsal/`.
+
+Watchdog, run under label `System` from a `/run` bind alias:
+
+| Run | Result |
+|---|---|
+| Cancel (real systemd + AT-HUB marker present) | `booted`, exit 0, immediately |
+| Handoff timeout (`--real` missing, 2 s) | `RebootHandoffTimeout`, `reboot_syscall_failed EPERM`, exit 1 |
+| Boot timeout (marker missing, 2 s) | `real_pid_detected`, then `RebootBootTimeout`, `EPERM`, exit 1 |
+
+Wrapper handoff test mode under label `_`, matching pre-systemd PID 1:
+- It ran from a bind cover of the labelled binary.
+- It created a dummy `/dev/null` mask in the real `/run/systemd/system`. The
+  mask got `System::Run` through transmute and was deleted straight after.
+- It lazily detached the cover it was running from, with no `detach_error`.
+- It exec'd `--real /usr/bin/true` (exit 0).
+- **This answers the step 3 question: a `_`-labelled root process can create
+  masks there.**
+
+Not covered without a reboot:
+- the kernel `reboot(2)` actually succeeding from the hook's context;
+- the payload's live bind over `/usr/lib/systemd/systemd`;
+- running as real PID 1.
+
+The watchdog reboot test (one coordinated reboot with a stock cache) covers
+the first. The handoff boot covers the rest.
+
 Open for step 4:
-- Can a `_`-labelled PID 1 create links in the transmuting `System::Run`
-  `/run/systemd/system`? Phase 1's handoff installs no masks; if it fails,
-  the wrapper fails open.
 - Compare `systemctl --failed` on the next stock boot. This boot listed the
   voice units and `adagent` (expected, from tv-blockd's changes) plus
   `aov-service`, `rct-service`, `vdca-update` and `systemd-udev-trigger`.
