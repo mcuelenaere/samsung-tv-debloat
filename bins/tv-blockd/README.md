@@ -66,8 +66,19 @@ Every 60 s, and right after each configuration change, it reconciles:
     `emergency-log-transmitter`, `contents-recognition-service`,
     `contents-ui-detector-service`, `mirroring-recognition-manager`,
     `kpi-logging`, `devicetracker`, `org.tizen.tv.sp-kpi`,
-    `abnormal_user_behavior`, `issue_report_agent`; kills `EdgeScraper` and
-    `contents-ott-detector`; the `/tmp/eltlaunch.cond` brake.
+    `abnormal_user_behavior`, `issue_report_agent`, `com.samsung.tv.context-aware-service` and `-agent`
+    (viewing history; Adaptive Volume learning),
+    `com.samsung.tv.activity-inference-service`,
+    `screen-analysis-service-manager` (the menu detector ACR uses; also AI
+    subtitle positioning) and `org.tizen.dseal.service`; closes
+    `org.tizen.dseal` (promotions) and `com.samsung.hitcomp` (dlog
+    recorder); kills `EdgeScraper` and `contents-ott-detector`; the
+    `/tmp/eltlaunch.cond` brake. `data-service` (DLF, the event-log hub
+    behind libCLogger) and `tvs-ht` (diagnostic dumps, which starts
+    hitcomp) keep running: their bus names are D-Bus activatable, so with
+    the unit masked every caller waits out the 25 s timeout, and about a
+    hundred programs log through data-service (tested on tv-living,
+    2026-11-30).
   - **airplay** (off): `com.samsung.tv.airplay-service(-2)` `.service` and
     `.path`; closes `com.samsung.tv.airplay-app(-2)`. iPhones and Macs can no
     longer cast to the TV.
@@ -132,7 +143,10 @@ Every 60 s, and right after each configuration change, it reconciles:
   - **disable_hbbtv**: `org.tizen.hbbtv-service` (it relaunches HbbTV at boot
     and on source changes); closes `org.tizen.hbbtv`. HbbTV also runs
     Samsung TV Plus on this firmware.
-  - **disable_acr**: `com.samsung.tv.acr`.
+  - **disable_acr**: `com.samsung.tv.acr`, and the programme recognition
+    apps `com.samsung.tv.cis` and `com.samsung.tv.cis-api-service-app`
+    (amd on-boot, auto-restart); web apps asking the TV which programme is
+    on then get nothing.
   - **disable_ads**: `com.samsung.tv.targeted-ad-service`.
   - **disable_voice**: everything behind the microphone button and Bixby:
     `org.tizen.voice-app` (the button's handler), `org.tizen.voice-client`,

@@ -161,7 +161,6 @@ pub const KNOWN: &[Known] = &[
     known("org.tizen.tv-viewer", Tv, "TV viewer", "Plays live channels and shows the channel banner."),
     known("tvs_deamon.service", Tv, "TV service", "The core of watching TV: tuner, channels and inputs."),
     known("tvs_lite.service", Tv, "TV service helper", "A smaller helper of the TV service."),
-    known("tvs-ht.service", Tv, "TV service helper (HT)", "A helper of the TV service."),
     known("source-service.service", Tv, "Inputs", "Switches between TV, HDMI and the other sources."),
     known("slive-provider-daemon.service", Tv, "Samsung TV Plus", "Samsung's free streaming channels, with their programme guide."),
     // bms-service: BmsCreatePlayer, BmsGetAdMarkerData.
@@ -291,6 +290,8 @@ pub const KNOWN: &[Known] = &[
     known("com.samsung.tv.cis-api-service-app", Tracking, "Programme recognition API", "Tells other Samsung apps which programme is on."),
     // PromotionTable, BenefitApply, /promotion/v1/content/notificationcheck.
     known("org.tizen.dseal", Tracking, "Promotions", "Fetches Samsung's promotions and bundled offers, such as streaming trials, and shows them as notifications."),
+    // HtDumpManager, HtPolicyManager, HtMemoryMonitoring, HtUsbStorage; launches hitcomp.
+    known("tvs-ht.service", Tracking, "Diagnostic dumps", "Samsung's diagnostic service: collects dumps of the TV's state when Samsung's server policy asks, for problem reports, and starts the Home log recorder."),
     // Runs `dlogutil ... CSFS DEVICED screend` into /tmp/hitcomp/SSM_Buffer.
     known("com.samsung.hitcomp", Tracking, "Home log recorder", "Keeps a compressed log of Samsung Home, power and screen events for Samsung's problem reports."),
     known("canalysis.service", Tracking, "Analytics", "Samsung's analytics."),

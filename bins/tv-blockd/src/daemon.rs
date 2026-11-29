@@ -136,9 +136,33 @@ const SERVICES: &[Services] = &[
             // (Requires= it) records "unusual use" sessions for it.
             "abnormal_user_behavior.service",
             "issue_report_agent.service",
+            // Viewing history (SmartDB.db), its agent (Adaptive Volume and
+            // picture-mode learning, idle with AI features off) and
+            // activity guessing (presence/segment modes from DLF data).
+            // Their bus names have no D-Bus activation file, so callers
+            // (CloudServerAgent, sp-kpi, Home's ContextAware binding) get
+            // ServiceUnknown at once (tested on tv-living, 2026-11-30).
+            "com.samsung.tv.context-aware-service.service",
+            "com.samsung.tv.context-aware-agent.service",
+            "com.samsung.tv.activity-inference-service.service",
+            // Starts the menu detector ACR uses (contents-ui-detector, above)
+            // and, on request, ai-cc-position-service (moves subtitles away
+            // from on-screen text).
+            "screen-analysis-service-manager.service",
+            // Starts the promotions app at boot (`app_launcher -s`).
+            "org.tizen.dseal.service",
+            // Not data-service (DLF, `org.tizen.tv.logger`) nor tvs-ht
+            // (`com.samsung.ht.IControl`, which starts hitcomp): both names
+            // have an activation file, so with the unit masked every call
+            // waits out the 25 s D-Bus timeout, and libCLogger, which
+            // deviced, screend, the players and ~100 more link, logs
+            // through data-service.
         ],
         processes: &["EdgeScraper", "contents-ott-detector"],
-        apps: &[],
+        // Promotions (broadcast RCT links, streaming-trial offers) and the
+        // dlog recorder tvs-ht starts; amd restarts neither. tvs-ht may
+        // start hitcomp again when Samsung's dump policy asks.
+        apps: &["org.tizen.dseal", "com.samsung.hitcomp"],
         brakes: &["/tmp/eltlaunch.cond"],
     },
     Services {
@@ -188,10 +212,22 @@ const DISABLES: &[Disable] = &[
         start: &[&[APP_LAUNCHER, "-s", "org.tizen.hbbtv-service"]],
     },
     Disable {
+        // cis (ACRInfoCollector, CheckProgramChangeOfTuner) and its API app
+        // are amd on-boot, auto-restart service apps; the API's clients are
+        // DLF's broadcast collector, sp-acs and the web apps' contentsinfo
+        // plugin, which then get no programme info.
         key: "disable_acr",
-        apps: &["com.samsung.tv.acr"],
+        apps: &[
+            "com.samsung.tv.acr",
+            "com.samsung.tv.cis",
+            "com.samsung.tv.cis-api-service-app",
+        ],
         close: &[],
-        start: &[&[APP_LAUNCHER, "-s", "com.samsung.tv.acr"]],
+        start: &[
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.acr"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.cis"],
+            &[APP_LAUNCHER, "-s", "com.samsung.tv.cis-api-service-app"],
+        ],
     },
     Disable {
         key: "disable_ads",
