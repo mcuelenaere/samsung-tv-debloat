@@ -5,7 +5,9 @@
 //! - **hosts**: writes `/run/tv-suite/hosts` (the TV's own entries plus
 //!   `0.0.0.0`/`::` lines) and bind-mounts it over `/etc/hosts` in every
 //!   mount namespace, including ones created since the last pass;
-//! - **OTN lock**: `db/menu/support/softwareupdate/autoupdate` stays 0;
+//! - **update lock**: Samsung's whole update stack off: its vconf switches at
+//!   0, its units runtime-masked and stopped, Samsung's tmpfs markers
+//!   removed (`src/update.rs`);
 //! - **telemetry**: brake files, telemetry units stopped and runtime-masked,
 //!   no EdgeScraper;
 //!

@@ -13,13 +13,52 @@ Every 60 s, and right after each configuration change, it reconciles:
   by path (a `/proc/self/fd` source does not work across namespaces). New
   namespaces are picked up on the next pass. Essential hosts (connectivity
   check, clock, developer certificate) are never blocked.
-- **OTN lock**: `vconf db/menu/support/softwareupdate/autoupdate` stays 0.
+- **update lock** (`otn_lock`, on by default): Samsung's whole update stack
+  off, because the menu value alone does not stop it: the SWU daemons still
+  choose a background strategy at 0, and the app/package updater, the
+  app-binary (EMP) manager, the VD system components, the preview updater and
+  the boot-time apply of a staged image never read it.
+  - vconf: `db/menu/support/softwareupdate/autoupdate`,
+    `db/fw-update-service/service_onoff` and
+    `db/menu/support/softwareupdate/enable_standaloneOTN` stay 0. Every value
+    found is recorded and put back when the lock is turned off. The two extra
+    switches are best-effort: a TV without one keeps it untouched, and
+    `status` shows `null` for it.
+  - units: `update::UNITS` in `src/update.rs` (Vetro's `FWUNITS`), masked and
+    stopped like a service option below: the `swu-*` firmware units
+    (auto-upgrade timer/path/service, verifier, core, service),
+    `was-background-update` `.path`/`.service`, `fw-update-service`
+    `.path`/`.service`, `fw-update-init-download`, `appbinary-manager`,
+    `vdsystem-update-manager` `.timer`/`.service`,
+    `com.samsung.tv.preview-updater` and `bootmode-system-update`.
+  - apps: `com.samsung.tv.preview-updater` also runs as an amd-launched app
+    (seen on tv-living), which masking its unit does not stop; the lock
+    closes the app as well, like the other app-based options.
+  - restore order: the vconf values go back before the units are unmasked
+    and started, because `fw-update-service` exits at once while
+    `service_onoff` is 0.
+  - USB firmware update is not in this list. It runs through
+    `fw-usb-update-service` but asks `org.tizen.tv.fwupdateservice`, which
+    `fw-update-service` provides, so with the lock on a USB update is
+    expected to fail rather than install (not confirmed on a TV).
+  - markers: `/tmp/fw_update_ready`, `/tmp/.fw_download_ready` and
+    `/run/user/5001/.swu-auto-upgrade-launch` are removed on every pass.
+    They are Samsung's tmpfs files, recreated as needed.
+  - `report.update` in `status` says whether every update unit is
+    runtime-masked (`units_locked`), the current value of each vconf switch
+    (`vconf`, `vconf_locked`) and how many markers went this pass.
+  - the built-in `updates` host group sinkholes the two names one owner
+    blocked to stop the "update available" notice
+    (`otn2.samsungcloudcdn.com`, `qoe.samsungcloud.tv`). The lock stops the
+    update; the hosts only stop the check.
 - **service options** (`SERVICES` in `src/daemon.rs`): while an option is
   on, its units are `systemctl mask --runtime`d and stopped, its processes
   killed and its apps closed (when it is switched on, and once after each
   start of tv-blockd). Runtime masks live in `/run`, so a reboot without
   tv-blockd brings every service back. The lists cover several models: a
   unit or app a TV does not have is skipped harmlessly.
+  - **otn_lock** (on): the update units listed above, and the
+    preview-updater app.
   - **telemetry** (on by default): `canalysis`, `canalysis-service`,
     `adagent-service`, `dlog_logger`, `ep-agent`, `faultmgr`,
     `smart_deadlock`, `trace_manager`, `pisa-service` (and `.path`),
@@ -130,19 +169,27 @@ Every 60 s, and right after each configuration change, it reconciles:
 Turning an option off undoes exactly what tv-blockd did for it, without a
 reboot:
 - **hosts**: unmounted everywhere;
-- **OTN lock**: puts back the auto-update value it found;
+- **update lock**: puts back the vconf values it found, unmasks the update
+  units and starts the ones it stopped;
 - **service options**: deletes the brake file it created, unmasks the units,
   and starts the ones it stopped (recorded before its apps are closed).
 
 `undo` (or **Undo all changes** in the manager) switches them all off. The
-record lives in `/opt/tv-suite/var/changes.json`, because the auto-update
-setting outlives a reboot. Killed processes have no unit to restart; they
-come back at the next boot.
+record lives in `/opt/tv-suite/var/changes.json`, because the vconf settings
+outlive a reboot. Killed processes have no unit to restart; they come back at
+the next boot.
 
 Older builds braked telemetry with files under `/opt/usr/share/systemd/system`,
 which outlived a reboot without tv-blockd. Every pass removes any such file
 or directory that `changes.json` records as tv-blockd's (on tv-living: four,
 on 2026-11-11).
+
+Not done: Vetro's lock also deletes Samsung's standalone-update request,
+`/mnt/systemrw/org.tizen.tv.swu/data/tv/STANDALONE`, and keeps a `/run`
+path unit that deletes it again as soon as something writes it. A TV that
+wrote that file restarts into Samsung's standalone (`otn2.0`) update boot,
+where no tv-blockd code runs. tv-blockd does not touch the file yet, so a
+standalone update boot is not guarded.
 
 ## Configuration
 
@@ -154,7 +201,7 @@ on 2026-11-11).
 | `groups` | all but `home-images` | built-in host groups (`policy.rs`, evidence-labelled) |
 | `custom` | `[]` | extra host names (max 500) |
 | `lists` | `[]` | HTTPS hosts-format or domain-per-line lists (max 8), fetched daily, cached in `/opt/tv-suite/var/lists` |
-| `otn_lock` | `true` | keep automatic updates off |
+| `otn_lock` | `true` | keep Samsung's update stack off: its vconf switches at 0, its units masked and stopped, its markers removed |
 | `telemetry` | `true` | stop telemetry services |
 | `airplay` | `false` | turn off the AirPlay receiver |
 | `multiview_preload` | `false` | don't preload Multi View |

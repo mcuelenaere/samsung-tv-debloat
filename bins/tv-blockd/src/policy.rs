@@ -3,7 +3,7 @@
 //!
 //! The host groups follow Vetro's `blocklist.js` (evidence-labelled names
 //! found in the firmware or in public reports) plus Samsung's OTN firmware
-//! update hosts.
+//! update hosts and the two update-check names one owner reported.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -107,6 +107,14 @@ pub const HOST_GROUPS: &[HostGroup] = &[
         ],
     },
     HostGroup {
+        id: "updates",
+        label: "Firmware update checks, reported",
+        evidence: "reported",
+        note: "Two names one owner blocked to stop Samsung's \"update available\" notice; nothing else broke for them. Neither is in the firmware, and the update path also needs the service lock.",
+        optional: false,
+        hosts: &["otn2.samsungcloudcdn.com", "qoe.samsungcloud.tv"],
+    },
+    HostGroup {
         id: "home-images",
         label: "Home screen ad pictures, reported once",
         evidence: "reported",
@@ -154,7 +162,10 @@ pub struct Config {
     /// daily.
     #[serde(default)]
     pub lists: Vec<String>,
-    /// Keep `db/menu/support/softwareupdate/autoupdate` at 0.
+    /// Keep Samsung's firmware update stack off: its vconf switches at 0, its
+    /// units runtime-masked and its tmpfs markers removed (see
+    /// [`crate::update`]). It is also a service option (`SERVICES` in the
+    /// daemon), so the units are masked, stopped and restored like the others.
     #[serde(default = "yes")]
     pub otn_lock: bool,
     /// Samsung's telemetry units stopped and runtime-masked (see
@@ -194,6 +205,7 @@ impl Config {
     /// A service or disable option by its key.
     pub fn service(&self, key: &str) -> bool {
         match key {
+            "otn_lock" => self.otn_lock,
             "telemetry" => self.telemetry,
             "airplay" => self.airplay,
             "multiview_preload" => self.multiview_preload,
@@ -348,16 +360,34 @@ mod tests {
         );
         assert!(
             config.service("telemetry")
+                && config.service("otn_lock")
                 && !config.service("airplay")
                 && !config.service("nonsense")
         );
         assert!(config.groups.contains(&"reported".to_owned()));
+        assert!(config.groups.contains(&"updates".to_owned()));
         assert!(!config.groups.contains(&"home-images".to_owned()));
         assert!(config.validate().is_ok());
         let blocked = config.blocked_hosts([]);
         assert!(blocked.contains(&"samsungacr.com".to_owned()));
         assert!(blocked.contains(&"otnprd9.samsungcloudsolution.net".to_owned()));
+        assert!(blocked.contains(&"otn2.samsungcloudcdn.com".to_owned()));
+        assert!(blocked.contains(&"qoe.samsungcloud.tv".to_owned()));
         assert!(!blocked.contains(&"cdn-stv.adgrx.com".to_owned()));
+    }
+
+    #[test]
+    fn the_reported_update_group_is_the_two_update_hosts() {
+        let group = HOST_GROUPS
+            .iter()
+            .find(|group| group.id == "updates")
+            .expect("an updates group");
+        assert_eq!(group.evidence, "reported");
+        assert!(!group.optional);
+        assert_eq!(
+            group.hosts,
+            ["otn2.samsungcloudcdn.com", "qoe.samsungcloud.tv"].as_slice()
+        );
     }
 
     #[test]

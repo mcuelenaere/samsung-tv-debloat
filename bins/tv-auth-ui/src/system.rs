@@ -680,7 +680,7 @@ fn tweak_switch(key: &str) -> (&'static str, &'static str) {
         ),
         "otn_lock" => (
             "Keep automatic updates off",
-            "Switches auto-update back off whenever it is turned on",
+            "Stops Samsung's update services, again after every boot; USB and manual updates may not work",
         ),
         _ => ("A tweak", ""),
     }

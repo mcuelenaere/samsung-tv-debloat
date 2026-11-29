@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -12,7 +12,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
+use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
+use tv_blockd::update;
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -32,7 +34,6 @@ const UI_LABEL: &str = "User::Pkg::org.tvauth.ui";
 const UI_UID: u32 = 5001;
 const USERS_GID: u32 = 100;
 
-const AUTOUPDATE_KEY: &str = "db/menu/support/softwareupdate/autoupdate";
 /// webappservice (YouTube, Prime Video, Apple TV, ...) and pvodservice
 /// (Netflix) skip their boot and power-on preloads while this is "false".
 /// Samsung's app-list sync writes it back about a minute after boot and
@@ -92,6 +93,21 @@ struct Services {
 }
 
 const SERVICES: &[Services] = &[
+    Services {
+        // The firmware update stack (`update::UNITS`); the vconf switches
+        // and the tmpfs markers the lock also holds are in
+        // `reconcile_update_vconf` / `reconcile_update_lock`. `otn_lock` was
+        // a vconf-only option before, and masking its units through this
+        // table is what makes every unit reversible: off unmasks them and
+        // starts what was stopped. Samsung's preview updater runs as an
+        // amd-launched app rather than through its unit (tv-living,
+        // 2026-11-29), so it is closed here as well.
+        key: "otn_lock",
+        units: update::UNITS,
+        processes: &[],
+        apps: &["com.samsung.tv.preview-updater"],
+        brakes: &[],
+    },
     Services {
         key: "telemetry",
         units: &[
@@ -289,6 +305,8 @@ struct Report {
     namespaces_failed: usize,
     otn_autoupdate: Option<i32>,
     preload_by_country: Option<String>,
+    /// The update lock (`otn_lock`) beyond the menu value.
+    update: UpdateReport,
     telemetry_active: Vec<String>,
     /// Running units of every service option, on or off.
     services: BTreeMap<String, Vec<String>>,
@@ -300,6 +318,21 @@ struct Report {
     errors: Vec<String>,
 }
 
+/// The firmware update lock as the last pass found it.
+#[derive(Debug, Default, Serialize)]
+struct UpdateReport {
+    /// Every unit of the lock is runtime-masked, so none of them can start
+    /// until the next boot (masks live in `/run`).
+    units_locked: bool,
+    /// The vconf switches the lock holds (`update::switches()`), with
+    /// their current values; `null` for one this TV cannot read.
+    vconf: BTreeMap<String, Option<i32>>,
+    /// The menu value and every extra switch that could be read are 0.
+    vconf_locked: bool,
+    /// Samsung's tmpfs update markers (`update::MARKERS`) removed this pass.
+    markers_removed: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ListReport {
     url: String,
@@ -308,70 +341,31 @@ struct ListReport {
     error: Option<String>,
 }
 
-/// What tv-blockd changed that a reboot does not reset, or that it must put
-/// back: switching an option off (or `undo`) restores exactly this.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Changes {
-    /// The boot `stopped` belongs to.
-    #[serde(default)]
-    boot_id: String,
-    /// The auto-update setting before tv-blockd first turned it off.
-    #[serde(default)]
-    otn_autoupdate: Option<i32>,
-    /// `db/was/preload_by_country` before tv-blockd first set it to "false".
-    #[serde(default)]
-    preload_by_country: Option<String>,
-    /// Its buxton write privilege before tv-blockd locked it; like the
-    /// value, the lock outlives a reboot.
-    #[serde(default)]
-    preload_write_privilege: Option<String>,
-    /// `db/appfw/is_root_cold_boot` before tv-blockd first set it to 0.
-    #[serde(default)]
-    root_cold_boot: Option<i32>,
-    /// Brake files (and directories made for them), in creation order.
-    #[serde(default)]
-    created: Vec<String>,
-    /// Units that were running when tv-blockd stopped them.
-    #[serde(default)]
-    stopped: Vec<String>,
-    /// Apps tv-blockd disabled in pkgmgr's database (permanent options).
-    #[serde(default)]
-    disabled: Vec<String>,
-    /// What each option's processes used when tv-blockd last stopped them.
-    #[serde(default)]
-    freed: BTreeMap<String, Freed>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Freed {
-    processes: usize,
-    rss_kb: u64,
-    swap_kb: u64,
-    at: u64,
-}
-
-impl Changes {
-    fn load() -> Self {
-        let mut changes: Changes = fs::read(CHANGES)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if changes.boot_id != boot_id {
-            // A reboot already restarted them (and dropped the runtime masks).
-            changes.stopped.clear();
-            changes.boot_id = boot_id;
-        }
-        changes
+/// The change record, migrated and with the `stopped` units of a previous
+/// boot dropped (a reboot already restarted them, and dropped the runtime
+/// masks).
+fn load_changes() -> Changes {
+    let mut changes: Changes = fs::read(CHANGES)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if changes.boot_id != boot_id {
+        changes.stopped.clear();
+        changes.boot_id = boot_id;
     }
+    if changes.migrate() {
+        save_changes(&changes);
+    }
+    changes
+}
 
-    fn save(&self) {
-        if let Err(error) = save_json(CHANGES, self) {
-            log(&format!("{CHANGES}: {error}"));
-        }
+fn save_changes(changes: &Changes) {
+    if let Err(error) = save_json(CHANGES, changes) {
+        log(&format!("{CHANGES}: {error}"));
     }
 }
 
@@ -466,7 +460,7 @@ fn run() -> io::Result<()> {
             Config::default()
         },
         report: Report::default(),
-        changes: Changes::load(),
+        changes: load_changes(),
         written_hosts: None,
         masked: Default::default(),
         restored: Default::default(),
@@ -642,23 +636,30 @@ impl Daemon {
         };
         let remote = self.remote_hosts(&mut report);
         self.reconcile_hosts(&remote, &mut report);
-        self.reconcile_otn(&mut report);
+        // The update lock's vconf switches first: a restore must land before
+        // its units start below (`fw-update-service` exits at once while
+        // `service_onoff` is 0), and setting them to 0 first is harmless.
+        self.reconcile_update_vconf(&mut report);
         self.reconcile_preload(&mut report);
         self.lock_preload(&mut report);
         self.reconcile_root_boot(&mut report);
         self.reconcile_services(&mut report);
+        self.reconcile_update_lock(&mut report);
         self.reconcile_disables(&mut report);
         for error in &report.errors {
             log(error);
         }
         log(&format!(
-            "reconciled blocked={} namespaces={} mounted={} skipped={} failed={} otn={:?} telemetry_active={} in {} ms",
+            "reconciled blocked={} namespaces={} mounted={} skipped={} failed={} otn={:?} update_units={} update_vconf={} markers_removed={} telemetry_active={} in {} ms",
             report.blocked_hosts,
             report.namespaces,
             report.namespaces_mounted,
             report.namespaces_skipped,
             report.namespaces_failed,
             report.otn_autoupdate,
+            report.update.units_locked,
+            report.update.vconf_locked,
+            report.update.markers_removed,
             report.telemetry_active.len(),
             started.elapsed().as_millis()
         ));
@@ -756,43 +757,102 @@ impl Daemon {
         report.hosts_applied = report.namespaces_failed == 0;
     }
 
-    // --- OTN, telemetry -------------------------------------------
+    // --- update lock, telemetry -----------------------------------
 
-    fn reconcile_otn(&mut self, report: &mut Report) {
-        match tv_tizen::vconf::get_int(AUTOUPDATE_KEY) {
-            Ok(value) => {
-                report.otn_autoupdate = Some(value);
-                if !self.config.otn_lock {
-                    self.restore_otn(report);
-                } else if value != 0 {
-                    if self.changes.otn_autoupdate.is_none() {
-                        self.changes.otn_autoupdate = Some(value);
-                        self.changes.save();
-                    }
-                    match tv_tizen::vconf::set_int(AUTOUPDATE_KEY, 0) {
-                        Ok(()) => {
-                            report.otn_autoupdate = Some(0);
-                            log("otn autoupdate reset to 0");
-                        }
-                        Err(error) => report.errors.push(error),
-                    }
+    /// The update lock's vconf switches: set them to 0 (recording what they
+    /// were) while the lock is on, or put the recorded values back when it is
+    /// off. Runs before [`Self::reconcile_services`] so that a restore lands
+    /// before its units start (`fw-update-service` exits at once while
+    /// `service_onoff` is 0).
+    fn reconcile_update_vconf(&mut self, report: &mut Report) {
+        for switch in update::switches() {
+            self.reconcile_update_switch(switch, report);
+        }
+        report.otn_autoupdate = report
+            .update
+            .vconf
+            .get(update::AUTOUPDATE.key)
+            .copied()
+            .flatten();
+    }
+
+    /// What the lock is doing beyond its vconf switches: whether every unit
+    /// is runtime-masked (checked after [`Self::reconcile_services`] applied
+    /// the masks in this same pass) and Samsung's tmpfs markers.
+    fn reconcile_update_lock(&mut self, report: &mut Report) {
+        if !self.config.otn_lock {
+            return;
+        }
+        let read_switches_are_zero = report
+            .update
+            .vconf
+            .values()
+            .flatten()
+            .all(|value| *value == 0);
+        report.update.vconf_locked = report.otn_autoupdate == Some(0) && read_switches_are_zero;
+        report.update.units_locked = update::UNITS.iter().all(|unit| runtime_masked(unit));
+        for marker in update::MARKERS {
+            match fs::remove_file(marker) {
+                Ok(()) => {
+                    report.update.markers_removed += 1;
+                    log(&format!("update lock: removed {marker}"));
                 }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => report.errors.push(format!("remove {marker}: {error}")),
             }
-            Err(error) => report.errors.push(error),
         }
     }
 
-    /// Put back the auto-update setting tv-blockd found.
-    fn restore_otn(&mut self, report: &mut Report) {
-        let Some(original) = self.changes.otn_autoupdate else {
+    /// One vconf switch of the update lock: reads it, sets it to 0 while the
+    /// lock is on (recording what it found) or puts the recorded value back
+    /// when the lock is off. A switch this TV cannot read is left alone: the
+    /// lock writes nothing it cannot see, and a recorded value stays until
+    /// the switch is readable again.
+    fn reconcile_update_switch(&mut self, switch: update::Switch, report: &mut Report) {
+        let key = switch.key;
+        let found = match get_switch(switch) {
+            Ok(value) => value,
+            Err(error) => {
+                report.update.vconf.insert(key.to_owned(), None);
+                // The menu value is what the lock is for, so failing to read
+                // it is an error; an extra switch a TV lacks is not.
+                if key == update::AUTOUPDATE.key {
+                    report.errors.push(error);
+                }
+                return;
+            }
+        };
+        report.update.vconf.insert(key.to_owned(), Some(found));
+        if !self.config.otn_lock {
+            self.restore_update_switch(switch, report);
+        } else if found != 0 {
+            if !self.changes.otn_vconf.contains_key(key) {
+                self.changes.otn_vconf.insert(key.to_owned(), found);
+                save_changes(&self.changes);
+            }
+            match set_switch(switch, 0) {
+                Ok(()) => {
+                    report.update.vconf.insert(key.to_owned(), Some(0));
+                    log(&format!("update lock: {key} set to 0 (was {found})"));
+                }
+                Err(error) => report.errors.push(error),
+            }
+        }
+    }
+
+    /// Puts back one switch the lock set to 0. A value the lock could not
+    /// read was never written, so nothing is recorded for it.
+    fn restore_update_switch(&mut self, switch: update::Switch, report: &mut Report) {
+        let key = switch.key;
+        let Some(original) = self.changes.otn_vconf.get(key).copied() else {
             return;
         };
-        match tv_tizen::vconf::set_int(AUTOUPDATE_KEY, original) {
+        match set_switch(switch, original) {
             Ok(()) => {
-                report.otn_autoupdate = Some(original);
-                self.changes.otn_autoupdate = None;
-                self.changes.save();
-                log(&format!("otn autoupdate restored to {original}"));
+                report.update.vconf.insert(key.to_owned(), Some(original));
+                self.changes.otn_vconf.remove(key);
+                save_changes(&self.changes);
+                log(&format!("update lock: {key} restored to {original}"));
             }
             Err(error) => report.errors.push(error),
         }
@@ -807,7 +867,7 @@ impl Daemon {
             };
             match tv_tizen::vconf::set_str(PRELOAD_KEY, &original) {
                 Ok(()) => {
-                    self.changes.save();
+                    save_changes(&self.changes);
                     log(&format!("app preload restored to {original}"));
                 }
                 Err(error) => {
@@ -822,7 +882,7 @@ impl Daemon {
             Ok(value) => {
                 if self.changes.preload_by_country.is_none() {
                     self.changes.preload_by_country = Some(value.clone());
-                    self.changes.save();
+                    save_changes(&self.changes);
                 }
                 match tv_tizen::vconf::set_str(PRELOAD_KEY, "false") {
                     Ok(()) => {
@@ -848,7 +908,7 @@ impl Daemon {
         let target = if self.config.app_preload {
             if current != LOCK_PRIVILEGE && self.changes.preload_write_privilege.is_none() {
                 self.changes.preload_write_privilege = Some(current.clone());
-                self.changes.save();
+                save_changes(&self.changes);
             }
             LOCK_PRIVILEGE.to_owned()
         } else {
@@ -867,7 +927,7 @@ impl Daemon {
         }
         if !self.config.app_preload {
             self.changes.preload_write_privilege = None;
-            self.changes.save();
+            save_changes(&self.changes);
         }
     }
 
@@ -911,7 +971,7 @@ impl Daemon {
             };
             match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, original) {
                 Ok(()) => {
-                    self.changes.save();
+                    save_changes(&self.changes);
                     log(&format!(
                         "home preload: {ROOT_COLD_BOOT_KEY} restored to {original}"
                     ));
@@ -928,7 +988,7 @@ impl Daemon {
             Ok(value) => {
                 if self.changes.root_cold_boot.is_none() {
                     self.changes.root_cold_boot = Some(value);
-                    self.changes.save();
+                    save_changes(&self.changes);
                 }
                 match tv_tizen::vconf::set_int(ROOT_COLD_BOOT_KEY, 0) {
                     Ok(()) => log(&format!(
@@ -991,7 +1051,7 @@ impl Daemon {
             let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
         }
         if !ours.is_empty() {
-            self.changes.save();
+            save_changes(&self.changes);
             log(&format!(
                 "removed {} brake files and directories under {prefix}",
                 ours.len()
@@ -1019,7 +1079,7 @@ impl Daemon {
         if !start.is_empty() {
             let _ = systemctl(&["start", "--no-block"], &start);
         }
-        self.changes.save();
+        save_changes(&self.changes);
         self.masked.remove(services.key);
         log(&format!("{} restored", services.key));
     }
@@ -1045,7 +1105,7 @@ impl Daemon {
                     match fs::write(brake, b"") {
                         Ok(()) => {
                             self.changes.created.push(brake.to_string());
-                            self.changes.save();
+                            save_changes(&self.changes);
                         }
                         Err(error) => report.errors.push(format!("brake {brake}: {error}")),
                     }
@@ -1075,7 +1135,7 @@ impl Daemon {
                         self.changes.stopped.push(unit.clone());
                     }
                 }
-                self.changes.save();
+                save_changes(&self.changes);
                 log(&format!("{}: stopped {}", services.key, active.join(" ")));
             }
             for pid in processes_named(services.processes) {
@@ -1120,7 +1180,7 @@ impl Daemon {
                         Ok(()) => {
                             states.insert(app.to_owned(), true);
                             self.changes.disabled.push(app.to_owned());
-                            self.changes.save();
+                            save_changes(&self.changes);
                             log(&format!("{}: disabled {app} (permanent)", disable.key));
                             closed = true;
                         }
@@ -1131,7 +1191,7 @@ impl Daemon {
                         Ok(()) => {
                             states.insert(app.to_owned(), false);
                             self.changes.disabled.retain(|known| known != app);
-                            self.changes.save();
+                            save_changes(&self.changes);
                             log(&format!("{}: enabled {app}", disable.key));
                             enabled = true;
                         }
@@ -1333,7 +1393,7 @@ impl Daemon {
                 at: unix_now(),
             },
         );
-        self.changes.save();
+        save_changes(&self.changes);
     }
 
     /// The System tab's snapshot: CPU (each core too), memory, GPU and IO,
@@ -1915,6 +1975,30 @@ fn systemctl(verb: &[&str], units: &[String]) -> io::Result<()> {
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         ))
     }
+}
+
+/// Reads one update switch as 0/1, in its own vconf type: the standalone
+/// switch is a bool, and reading it as an int fails.
+fn get_switch(switch: update::Switch) -> Result<i32, String> {
+    match switch.kind {
+        update::Kind::Int => tv_tizen::vconf::get_int(switch.key),
+        update::Kind::Bool => tv_tizen::vconf::get_bool(switch.key).map(i32::from),
+    }
+}
+
+/// Sets one update switch from 0/1, in its own vconf type.
+fn set_switch(switch: update::Switch, value: i32) -> Result<(), String> {
+    match switch.kind {
+        update::Kind::Int => tv_tizen::vconf::set_int(switch.key, value),
+        update::Kind::Bool => tv_tizen::vconf::set_bool(switch.key, value != 0),
+    }
+}
+
+/// Whether systemd masks `unit` at runtime: a mask is a symlink to
+/// `/dev/null` under `/run/systemd/system`, gone at the next boot.
+fn runtime_masked(unit: &str) -> bool {
+    fs::read_link(format!("/run/systemd/system/{unit}"))
+        .is_ok_and(|target| target == Path::new("/dev/null"))
 }
 
 /// The units among `units` that are active (or activating).
