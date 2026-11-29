@@ -823,7 +823,7 @@ pub fn random_token() -> io::Result<String> {
     use std::fmt::Write as _;
 
     let mut bytes = [0_u8; 16];
-    getrandom::getrandom(&mut bytes).map_err(|_| io::Error::other("getrandom failed"))?;
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("getrandom failed"))?;
     let mut token = String::with_capacity(32);
     for byte in bytes {
         write!(&mut token, "{byte:02x}").expect("writing to a String cannot fail");

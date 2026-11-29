@@ -283,7 +283,7 @@ fn random_hex() -> Result<String, StageError> {
     use std::fmt::Write as _;
 
     let mut bytes = [0_u8; 16];
-    getrandom::getrandom(&mut bytes)
+    getrandom::fill(&mut bytes)
         .map_err(|error| StageError::Io(io::Error::other(format!("getrandom: {error}"))))?;
     let mut token = String::with_capacity(32);
     for byte in bytes {
