@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 # Direct dependency only to select flate2's pure-Rust backend: zip's `deflate`
 # feature would also pull zopfli, which we avoid.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
