@@ -34,15 +34,18 @@ mod payload_tests {
     #[test]
     fn setup_driver_runs_tv_pkg_with_the_root_role_label() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
-        assert!(driver.contains("-p SmackProcessLabel=System::Privileged \"$RUN/tv-pkg\""));
+        assert!(driver.contains("-p SmackProcessLabel=System::Privileged \\\n"));
+        // Undo commands are /run/opt/tv-suite/bin/<daemon> like the units.
+        assert!(driver.contains("BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin"));
         assert!(driver.contains("\"$@\" </dev/null"));
-        let code: Vec<&str> = driver
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect();
-        assert!(!code
-            .iter()
-            .any(|line| line.trim_start().starts_with("\"$RUN/tv-pkg\"")));
+        // The wrapper is the only place tv-pkg runs.
+        assert_eq!(driver.matches("\"$RUN/tv-pkg\" \"$@\"").count(), 1);
+        for verb in ["install", "status", "remove"] {
+            assert!(
+                !driver.contains(&format!("\"$RUN/tv-pkg\" {verb}")),
+                "{verb}"
+            );
+        }
     }
 
     #[test]
@@ -66,6 +69,36 @@ mod payload_tests {
             .join("\n");
         assert!(!code.contains(" in $("), "word-splitting loop in driver");
         assert_eq!(code.matches("done 3<<EOF").count(), 4);
+    }
+
+    #[test]
+    fn uninstall_branches_off_before_any_setup_change() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let branch = driver.find("    uninstall\n    exit 0").unwrap();
+        assert!(branch < driver.find("if [ -e /opt/usr/apps/vetrotvapp ]").unwrap());
+        assert!(branch < driver.find("\nensure_trust\n").unwrap());
+        assert!(branch < driver.find("mkdir -p /opt/tv-suite").unwrap());
+        // Reverse install order, and only Samsung's exact hook goes back.
+        assert!(driver.contains("sed -n '1!G;h;$p'"));
+        assert!(driver.contains("tvpkg remove \"$id\""));
+        assert!(driver.contains("PRISTINE_HOOK_SHA=c6369e7dec69408e"));
+    }
+
+    #[test]
+    fn setup_driver_backs_up_the_original_hook_before_replacing_it() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let backup = driver.find("hook-backup=saved").unwrap();
+        let apply = driver.find("sh -s < \"$stage/tv-apply.sh\"").unwrap();
+        assert!(backup < apply);
+    }
+
+    #[test]
+    fn setup_driver_creates_trust_before_tv_authd_enrolls_it() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let create = driver.find("\nensure_trust\n").unwrap();
+        let enroll = driver.find("\"$RUN/tv-authd\" --enroll-trust").unwrap();
+        assert!(create < enroll);
+        assert!(driver.contains("an old trust mount is still active"));
     }
 
     #[test]

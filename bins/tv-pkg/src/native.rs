@@ -108,7 +108,6 @@ pub fn install(
     archive: &mut Archive,
     previous: Option<&State>,
     others: &[State],
-    adopt_existing: bool,
 ) -> Result<bool, Error> {
     let manifest = archive.manifest.clone();
     let new_state = State {
@@ -151,15 +150,14 @@ pub fn install(
                 return Err(Error::conflict(format!("{path} is not a file or link")))
             }
             (current, Some(expected)) if matches(expected, &current) => {}
-            _ if adopt_existing => {}
             (_, Some(_)) => {
                 return Err(Error::conflict(format!(
-                    "{path} was modified; use --adopt-existing to replace it"
+                    "{path} was modified; refusing to replace it"
                 )))
             }
             (_, None) => {
                 return Err(Error::conflict(format!(
-                    "{path} exists without tv-pkg ownership; use --adopt-existing to take it over"
+                    "{path} exists without tv-pkg ownership; refusing to replace it"
                 )))
             }
         }

@@ -107,7 +107,8 @@ named in the release notes.
 ```
 
 `--key` is optional. It authorizes that public key for root SSH. Setup takes
-up to a few minutes and ends with `setup=ok`. Re-running it is how you update.
+up to a few minutes and ends with `setup=ok`. Reboot the TV once afterwards:
+Samsung Home only adds **TV suite** to Apps after a restart. Re-running it is how you update.
 It leaves unchanged components alone and is meant to keep your settings, grants
 and keys.
 
@@ -130,6 +131,29 @@ and keys.
 
 You can turn Developer Mode off afterwards. `tv setup` and `tv ssh-key add` go
 through Developer Mode, so turn it back on when you need them.
+
+## Uninstall
+
+```bash
+./tv uninstall 192.168.1.50
+```
+
+This removes every component in reverse install order. It also deletes the
+boot-time unit list and puts Samsung's original boot hook back. `tv setup`
+keeps a copy of that hook on the TV the first time it replaces it. Add
+`--purge` to also delete your settings, SSH keys and host key, root grants and
+the TV's own signing CA. Reboot the TV afterwards to clear what is still in
+memory.
+
+Like `tv setup`, this runs over Developer Mode, not SSH, and needs the
+`tv-setup-bundle` for your firmware. A TV set up before the hook backup existed
+has no copy of Samsung's original: pass a byte-exact copy with
+`--original-hook <file>` (the TV must be running that exact firmware), or the
+suite's hook stays in place, doing only Samsung's own boot step.
+
+Apps the TV suite signed with the TV's own CA (anything you installed from its
+store) stay installed. After `--purge`, a fresh `tv setup` creates a new CA, so
+those apps must be reinstalled before they can be updated.
 
 ## Troubleshooting
 
