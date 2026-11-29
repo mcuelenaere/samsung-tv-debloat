@@ -20,6 +20,7 @@ usage: tv <command> [arguments...]
   package <tv> ...                run the TV's tv-pkg over SSH
   root ...                        run the tv-root helper (privileged setup)
   setup ...                       run the tv-setup helper (one-shot setup)
+  uninstall <tv> [--purge]        remove the suite (tv-setup --uninstall)
 
 Unrecognized commands run `tv-<command>` next to this executable, then from
 PATH. Use `tv sdb --help` for the SDB client's own options.";

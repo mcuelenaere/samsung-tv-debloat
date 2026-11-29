@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const KEY_DROP: &str = "/home/owner/share/tmp/sdk_tools/ssh-key.pub";
+/// SHA-256 of Samsung's stock `/opt/etc/parseinfo.sh` on the supported builds.
+pub const PRISTINE_HOOK_SHA256: &str =
+    "c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61";
 pub const MAX_KEY_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone)]
@@ -25,6 +28,13 @@ pub struct SetupOptions {
     pub lock_dir: Option<PathBuf>,
     pub adopt_existing: bool,
     pub timeout: Duration,
+    /// Remove the suite instead of installing it.
+    pub uninstall: bool,
+    /// With `uninstall`: also delete settings, SSH keys, grants and the CA.
+    pub purge: bool,
+    /// With `uninstall`: Samsung's original hook, for a TV set up before
+    /// setup kept its own copy.
+    pub original_hook: Option<PathBuf>,
 }
 
 impl SetupOptions {
@@ -35,6 +45,9 @@ impl SetupOptions {
             lock_dir: None,
             adopt_existing: false,
             timeout: Duration::from_secs(180),
+            uninstall: false,
+            purge: false,
+            original_hook: None,
         }
     }
 }
@@ -51,7 +64,15 @@ pub struct SetupOutcome {
 pub fn run<T: Transport>(transport: &mut T, options: &SetupOptions) -> Result<SetupOutcome> {
     let bundle = Bundle::load(&options.bundle_root)?;
     let _lock = TargetLock::acquire(transport.target(), options.lock_dir.as_deref())?;
+    if options.uninstall && options.key.is_some() {
+        return Err(Error::payload("--key does not apply to an uninstall"));
+    }
     let key = options.key.as_deref().map(read_key).transpose()?;
+    let original_hook = options
+        .original_hook
+        .as_deref()
+        .map(read_original_hook)
+        .transpose()?;
     transport.require_shell_injection()?;
 
     let assessment = preflight(transport)?;
@@ -80,6 +101,7 @@ pub fn run<T: Transport>(transport: &mut T, options: &SetupOptions) -> Result<Se
         &bundle,
         runtime,
         key.as_deref(),
+        original_hook.as_deref(),
         &staging,
         &plan,
         &run_dir,
@@ -123,6 +145,7 @@ fn stage_and_execute<T: Transport>(
     bundle: &Bundle,
     runtime: Runtime,
     key: Option<&[u8]>,
+    original_hook: Option<&[u8]>,
     staging: &str,
     plan: &str,
     run_dir: &str,
@@ -159,14 +182,18 @@ fn stage_and_execute<T: Transport>(
     for (name, local) in files {
         transport.push(&local, &format!("{staging}/{name}"))?;
     }
-    if let Some(key) = key {
+    for (name, bytes) in [
+        ("ssh-key.pub", key),
+        ("parseinfo.sh.original", original_hook),
+    ] {
+        let Some(bytes) = bytes else { continue };
         let path = std::env::temp_dir().join(format!(
-            "tv-setup-key-{}-{}.pub",
+            "tv-setup-{}-{}-{name}",
             std::process::id(),
             inject::random_hex(4)?
         ));
-        std::fs::write(&path, key)?;
-        let pushed = transport.push(&path, &format!("{staging}/ssh-key.pub"));
+        std::fs::write(&path, bytes)?;
+        let pushed = transport.push(&path, &format!("{staging}/{name}"));
         let _ = std::fs::remove_file(path);
         pushed?;
     }
@@ -190,6 +217,17 @@ fn stage_and_execute<T: Transport>(
     if options.adopt_existing {
         command.push_str(" --adopt-existing");
     }
+    if options.uninstall {
+        command.push_str(" --uninstall");
+    }
+    if options.purge {
+        command.push_str(" --purge");
+    }
+    let marker = if options.uninstall {
+        "uninstall-status=ok"
+    } else {
+        "setup-status=ok"
+    };
     let invocation = fdet::invocation(&format!("{staging}/FdetProbe.dll"), &command)?;
     let mut last_error = None;
     for attempt in 0..3 {
@@ -209,9 +247,9 @@ fn stage_and_execute<T: Transport>(
                 tail(&body)
             )));
         }
-        if !body.lines().any(|line| line.trim() == "setup-status=ok") {
+        if !body.lines().any(|line| line.trim() == marker) {
             return Err(Error::protocol(format!(
-                "setup driver did not report setup-status=ok:\n{}",
+                "setup driver did not report {marker}:\n{}",
                 tail(&body)
             )));
         }
@@ -332,6 +370,18 @@ fn read_key(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Only Samsung's exact original may be put back over the live hook.
+fn read_original_hook(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path)?;
+    if crate::bundle::sha256(&bytes) != PRISTINE_HOOK_SHA256 {
+        return Err(Error::payload(format!(
+            "{} is not Samsung's original parseinfo.sh (SHA-256 {PRISTINE_HOOK_SHA256})",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +458,54 @@ mod tests {
         let mut transport = FakeTransport::new(outputs);
         let error = run(&mut transport, &options(dir.path())).unwrap_err();
         assert!(error.to_string().contains("exited 7"), "{error}");
+    }
+
+    #[test]
+    fn uninstall_runs_the_driver_with_purge_and_the_original_hook() {
+        let (dir, _) = fixture();
+        let hook = dir.path().join("parseinfo.sh.pristine");
+        // Any file whose hash matches stands in for Samsung's original here.
+        fs::write(&hook, b"stock").unwrap();
+        let mut options = options(dir.path());
+        options.uninstall = true;
+        options.purge = true;
+        options.original_hook = Some(hook.clone());
+        let sha = crate::bundle::sha256(b"stock");
+        let error = run(&mut FakeTransport::new(vec![]), &options).unwrap_err();
+        assert!(
+            error.to_string().contains("original parseinfo.sh"),
+            "{error}"
+        );
+        assert_ne!(sha, PRISTINE_HOOK_SHA256);
+
+        options.original_hook = None;
+        let outputs = vec![
+            format!("{TESTED}[exit:test-token:0]\n"),
+            "/usr/share/dotnet.tizen/netcoreapp/6.0.0\n[exit:test-token:0]\n".into(),
+            execute_output().replace("setup-status=ok", "uninstall-status=ok"),
+        ];
+        let mut transport = FakeTransport::new(outputs);
+        run(&mut transport, &options).unwrap();
+        let driver = transport.captured.last().unwrap();
+        assert!(driver.contains(" --uninstall --purge"), "{driver}");
+    }
+
+    #[test]
+    fn uninstall_needs_its_own_marker_and_takes_no_key() {
+        let (dir, _) = fixture();
+        let mut options = options(dir.path());
+        options.uninstall = true;
+        let outputs = vec![
+            format!("{TESTED}[exit:test-token:0]\n"),
+            "/usr/share/dotnet.tizen/netcoreapp/6.0.0\n[exit:test-token:0]\n".into(),
+            execute_output(),
+        ];
+        let error = run(&mut FakeTransport::new(outputs), &options).unwrap_err();
+        assert!(error.to_string().contains("uninstall-status=ok"), "{error}");
+
+        options.key = Some(dir.path().join("key.pub"));
+        let error = run(&mut FakeTransport::new(vec![]), &options).unwrap_err();
+        assert!(error.to_string().contains("--key"), "{error}");
     }
 
     #[test]

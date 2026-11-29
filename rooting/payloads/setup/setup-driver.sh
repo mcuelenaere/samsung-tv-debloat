@@ -3,6 +3,7 @@
 #
 # It is suite orchestration, not a package manager: every native change is
 # delegated to tv-pkg. The guarded AT-HUB persistence hook is applied last.
+# With --uninstall it removes the suite instead (see `uninstall` below).
 set -eu
 umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -16,12 +17,16 @@ ROOT=
 RUN=
 PLAN=
 ADOPT=
+UNINSTALL=
+PURGE=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --root) ROOT=${2:?--root needs a value}; shift 2 ;;
         --run) RUN=${2:?--run needs a value}; shift 2 ;;
         --plan) PLAN=${2:?--plan needs a value}; shift 2 ;;
         --adopt-existing) ADOPT=--adopt-existing; shift ;;
+        --uninstall) UNINSTALL=1; shift ;;
+        --purge) PURGE=1; shift ;;
         *) echo "setup-driver: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -59,6 +64,139 @@ sha_file() {
 
 plan_value() {
     sed -n "s/^$1=//p" "$PLAN" | head -n 1
+}
+
+# The only stock file the suite overwrites is Samsung's AT-HUB hook. Setup
+# keeps the vendor original next to it; uninstall puts it back.
+HOOK=/opt/etc/parseinfo.sh
+HOOK_ORIGINAL=/opt/etc/parseinfo.sh.tv-suite-original
+PRISTINE_HOOK_SHA=c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61
+TRUST=/opt/tv-auth/trust
+STOCK_FINGERPRINTS=/usr/share/ca-certificates/fingerprint/fingerprint_list.xml
+STOCK_TIZEN_CA=/usr/share/ca-certificates/tizen
+
+# Replace the live hook with a file that must be Samsung's original.
+restore_hook() {
+    [ "$(sha_file "$1")" = "$PRISTINE_HOOK_SHA" ] || fail "$1 is not Samsung's original hook"
+    tmp=$HOOK.tv-suite-restore
+    cp "$1" "$tmp" && chown 0:0 "$tmp" && chmod 755 "$tmp" && chsmack -a _ "$tmp" &&
+        mv -f "$tmp" "$HOOK" || { rm -f "$tmp"; fail "hook restore failed"; }
+    [ "$(sha_file "$HOOK")" = "$PRISTINE_HOOK_SHA" ] || fail "hook restore failed"
+}
+
+# Remove every installed component (reverse install order: the UI goes while
+# tv-authd still runs, SSH goes last), the persistence hook's units, the trust
+# bind mounts and, with --purge, all settings, keys, grants and the signing CA.
+uninstall() {
+    ids=$(sed -n 's/^package //p' "$PLAN" | cut -d ' ' -f 1 | sed -n '1!G;h;$p')
+    for id in $ids; do
+        [ -f "/opt/tv-suite/var/tv-pkg/components/$id.json" ] || continue
+        tvpkg remove "$id" || fail "tv-pkg remove failed: $id"
+        echo "component-removed=$id"
+    done
+    rm -rf /opt/tv-units /opt/tv-deploy
+    if [ -f "$HOOK_ORIGINAL" ]; then
+        restore_hook "$HOOK_ORIGINAL"
+        rm -f "$HOOK_ORIGINAL"
+        echo "hook=restored"
+    elif [ -f "$ROOT/parseinfo.sh.original" ]; then
+        restore_hook "$ROOT/parseinfo.sh.original"
+        echo "hook=restored"
+    elif [ "$(sha_file "$HOOK")" = "$PRISTINE_HOOK_SHA" ]; then
+        echo "hook=original"
+    else
+        echo "hook=kept"
+    fi
+    for target in "$STOCK_FINGERPRINTS" "$STOCK_TIZEN_CA"; do
+        n=0
+        while [ "$n" -lt 5 ] && nsenter -t 1 -m -- umount "$target" 2>/dev/null; do
+            n=$((n + 1))
+        done
+    done
+    if [ -n "$PURGE" ]; then
+        rm -rf /opt/tv-suite /opt/tv-sshd /opt/tv-auth
+        echo "purge=done"
+    fi
+    rm -rf "$ROOT"
+    echo "uninstall-status=ok"
+}
+
+# Create tv-authd's signing material on a TV that has none: an author root and
+# a distributor root (Tizen requires different roots in tizen-developer and
+# tizen-public/partner), one leaf each, the stock CA directory plus both roots,
+# and the stock fingerprint list plus both roots. Keys never leave the TV.
+generate_trust() {
+    work=$1
+    cat > "$work/ca.cnf" <<'CNF' || return 1
+[req]
+distinguished_name = dn
+x509_extensions = root
+[dn]
+[root]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+[leaf]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+CNF
+    for root in "author-root-ca:/CN=tv-auth author root CA/O=tv-auth" \
+        "user-root-ca:/CN=tv-auth user root CA"; do
+        name=${root%%:*}
+        openssl req -config "$work/ca.cnf" -x509 -newkey rsa:4096 -nodes -days 7300 \
+            -subj "${root#*:}" -keyout "$work/$name.key" -out "$work/$name.pem" \
+            2>/dev/null || return 1
+    done
+    for leaf in "user-author:author-root-ca:/CN=tv-auth on-device author/O=tv-auth" \
+        "user-distributor:user-root-ca:/CN=tv-auth distributor/O=tv-auth"; do
+        name=${leaf%%:*}
+        rest=${leaf#*:}
+        ca=${rest%%:*}
+        openssl req -config "$work/ca.cnf" -new -newkey rsa:2048 -nodes \
+            -subj "${rest#*:}" -keyout "$work/$name.key" -out "$work/$name.csr" \
+            2>/dev/null || return 1
+        openssl x509 -req -in "$work/$name.csr" -CA "$work/$ca.pem" -CAkey "$work/$ca.key" \
+            -set_serial "0x$(openssl rand -hex 16)" -days 3650 \
+            -extfile "$work/ca.cnf" -extensions leaf -out "$work/$name.pem" 2>/dev/null ||
+            return 1
+        openssl verify -CAfile "$work/$ca.pem" "$work/$name.pem" >/dev/null || return 1
+    done
+    mkdir "$work/tizen-ca" && cp -a "$STOCK_TIZEN_CA/." "$work/tizen-ca/" &&
+        cp "$work/author-root-ca.pem" "$work/user-root-ca.pem" "$work/tizen-ca/" || return 1
+    author=$(openssl x509 -in "$work/author-root-ca.pem" -noout -fingerprint -sha1 | sed 's/.*=//')
+    user=$(openssl x509 -in "$work/user-root-ca.pem" -noout -fingerprint -sha1 | sed 's/.*=//')
+    awk -v author="$author" -v user="$user" '
+        { print }
+        /<CertificateDomain name="tizen-developer">/ { print "        <FingerprintSHA1>" author "</FingerprintSHA1>" }
+        /<CertificateDomain name="tizen-(public|partner)">/ { print "        <FingerprintSHA1>" user "</FingerprintSHA1>" }
+    ' "$STOCK_FINGERPRINTS" > "$work/fingerprint_list.xml" || return 1
+    [ "$(grep -c "$author" "$work/fingerprint_list.xml")" = 1 ] &&
+        [ "$(grep -c "$user" "$work/fingerprint_list.xml")" = 2 ] || return 1
+    rm -f "$work/ca.cnf" "$work"/*.csr
+    # Same modes and labels as the hand-made material validated on the TV:
+    # pkgmgr-server (app_fw) reads tizen-ca/ and the fingerprint list through
+    # tv-authd's bind mounts, so they must not inherit umask 077.
+    chmod 600 "$work"/*.key &&
+        chmod 644 "$work"/*.pem "$work/fingerprint_list.xml" "$work"/tizen-ca/* &&
+        chmod 755 "$work/tizen-ca" &&
+        chsmack -a System::Privileged "$work" "$work"/*.pem "$work"/*.key \
+            "$work/tizen-ca" "$work"/tizen-ca/* &&
+        chsmack -a System::Shared "$work/fingerprint_list.xml" || return 1
+}
+
+ensure_trust() {
+    [ ! -e "$TRUST/user-root-ca.pem" ] || return 0
+    [ ! -e "$TRUST" ] || fail "incomplete signing material in $TRUST; move it away and rerun setup"
+    # A leftover enrollment mount would make the "stock" files ours already.
+    [ ! -e "$STOCK_TIZEN_CA/user-root-ca.pem" ] ||
+        fail "an old trust mount is still active; reboot the TV and rerun setup"
+    work=$(mktemp -d /opt/tv-auth/.trust.XXXXXX) || fail "cannot create trust workspace"
+    generate_trust "$work" || { rm -rf "$work"; fail "signing CA generation failed"; }
+    chmod 700 "$work"
+    mv "$work" "$TRUST" || { rm -rf "$work"; fail "cannot install signing CA"; }
+    echo "trust=generated"
 }
 
 TARGET_BUILD=$(plan_value target_build)
@@ -104,6 +242,16 @@ done 3<<EOF
 $(sed -n 's/^verify //p' "$PLAN")
 EOF
 
+mkdir -p "$RUN"
+chmod 700 "$RUN"
+cp "$ROOT/tv-pkg" "$RUN/tv-pkg"
+chmod 700 "$RUN/tv-pkg"
+
+if [ -n "$UNINSTALL" ]; then
+    uninstall
+    exit 0
+fi
+
 # Vetro's blocker and tv-blockd both rewrite /etc/hosts and fight over it,
 # and Vetro's root runtime overlaps this suite. Refuse before changing anything.
 if [ -e /opt/usr/apps/vetrotvapp ] || [ -e /opt/vetro ]; then
@@ -119,11 +267,6 @@ chsmack -a System::Shared /opt/tv-auth 2>/dev/null || true
 chsmack -a System::Shared /opt/tv-sshd 2>/dev/null || true
 chsmack -a System::Shared /opt/tv-units 2>/dev/null || true
 
-mkdir -p "$RUN"
-chmod 700 "$RUN"
-cp "$ROOT/tv-pkg" "$RUN/tv-pkg"
-chmod 700 "$RUN/tv-pkg"
-
 # Initial SSH key input: merge without overwriting existing keys.
 if [ -n "$KEY" ] && [ "$KEY" != "-" ]; then
     [ -f "$ROOT/$KEY" ] || fail "missing initial SSH key"
@@ -136,6 +279,9 @@ if [ -n "$KEY" ] && [ "$KEY" != "-" ]; then
     done < "$ROOT/$KEY"
 fi
 
+# tv-authd's --enroll-trust below needs signing material; a fresh TV has none.
+ensure_trust
+
 # Install components in the fixed reviewed order, using the same tv-pkg path
 # later updates use. The first package is Dropbear and tv-pkg support files.
 while read -r id path _ <&3; do
@@ -143,7 +289,8 @@ while read -r id path _ <&3; do
     tvpkg install "$ROOT/$path" $ADOPT || fail "tv-pkg install failed: $id"
     tvpkg status "$id" >/dev/null || fail "installed component unhealthy: $id"
     # The UI TPK is installed through tv-authd, so enroll trust as soon as the
-    # daemon exists. Existing material is reused, never regenerated.
+    # daemon exists. Existing material is reused (ensure_trust only creates it
+    # when missing).
     if [ "$id" = tv-authd ]; then
         [ -x /opt/tv-auth/tv-authd ] || fail "tv-authd binary missing after install"
         cp /opt/tv-auth/tv-authd "$RUN/tv-authd"
@@ -187,7 +334,14 @@ done 3<<EOF
 $(sed -n 's/^persistence_unit //p' "$PLAN")
 EOF
 [ "$(sha_file "$stage/parseinfo.sh")" = "$target_hook_sha" ] || fail "staged hook changed"
-accepted_hook_sha=$(sha_file /opt/etc/parseinfo.sh)
+accepted_hook_sha=$(sha_file "$HOOK")
+# Keep Samsung's original hook before the first replacement, for uninstall.
+if [ ! -f "$HOOK_ORIGINAL" ] && [ "$accepted_hook_sha" = "$PRISTINE_HOOK_SHA" ]; then
+    cp "$HOOK" "$HOOK_ORIGINAL.tmp" && chown 0:0 "$HOOK_ORIGINAL.tmp" &&
+        chmod 600 "$HOOK_ORIGINAL.tmp" && mv -f "$HOOK_ORIGINAL.tmp" "$HOOK_ORIGINAL" ||
+        fail "cannot back up the original hook"
+    echo "hook-backup=saved"
+fi
 ACTION=install \
 STAGE="$stage" \
 ACCEPTED_HOOK_SHA="$accepted_hook_sha" \

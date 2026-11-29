@@ -45,6 +45,12 @@ pub fn run(args: Vec<OsString>) -> io::Result<u8> {
         "ssh-key" => crate::ssh_key::run(rest),
         "package" => crate::package::run(rest),
         "root" | "setup" => run_external(&helper_name(command), rest),
+        // The uninstall path shares setup's bundle, staging and driver.
+        "uninstall" => {
+            let mut args = vec![OsString::from("--uninstall")];
+            args.extend_from_slice(rest);
+            run_external(&helper_name("setup"), &args)
+        }
         "-h" | "--help" | "help" => {
             println!("{}", crate::USAGE);
             Ok(0)

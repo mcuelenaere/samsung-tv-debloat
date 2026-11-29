@@ -178,3 +178,16 @@ fn package_runs_tv_pkg_over_ssh_and_streams_the_file() {
         "private dir not removed"
     );
 }
+
+#[test]
+fn uninstall_forwards_to_tv_setup_with_the_uninstall_flag() {
+    let (_guard, dir, tv) = copied_tv();
+    helper(&dir.path().join("tv-setup"), "printf 'arg=%s\\n' \"$@\"");
+    let output = Command::new(&tv)
+        .args(["uninstall", "tv.example", "--purge"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "arg=--uninstall\narg=tv.example\narg=--purge\n");
+}

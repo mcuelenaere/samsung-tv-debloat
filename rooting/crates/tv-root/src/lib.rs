@@ -69,6 +69,36 @@ mod payload_tests {
     }
 
     #[test]
+    fn uninstall_branches_off_before_any_setup_change() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let branch = driver.find("    uninstall\n    exit 0").unwrap();
+        assert!(branch < driver.find("if [ -e /opt/usr/apps/vetrotvapp ]").unwrap());
+        assert!(branch < driver.find("\nensure_trust\n").unwrap());
+        assert!(branch < driver.find("mkdir -p /opt/tv-suite").unwrap());
+        // Reverse install order, and only Samsung's exact hook goes back.
+        assert!(driver.contains("sed -n '1!G;h;$p'"));
+        assert!(driver.contains("tvpkg remove \"$id\""));
+        assert!(driver.contains("PRISTINE_HOOK_SHA=c6369e7dec69408e"));
+    }
+
+    #[test]
+    fn setup_driver_backs_up_the_original_hook_before_replacing_it() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let backup = driver.find("hook-backup=saved").unwrap();
+        let apply = driver.find("sh -s < \"$stage/tv-apply.sh\"").unwrap();
+        assert!(backup < apply);
+    }
+
+    #[test]
+    fn setup_driver_creates_trust_before_tv_authd_enrolls_it() {
+        let driver = include_str!("../../../payloads/setup/setup-driver.sh");
+        let create = driver.find("\nensure_trust\n").unwrap();
+        let enroll = driver.find("\"$RUN/tv-authd\" --enroll-trust").unwrap();
+        assert!(create < enroll);
+        assert!(driver.contains("an old trust mount is still active"));
+    }
+
+    #[test]
     fn setup_driver_refuses_vetro_before_changing_anything() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
         let vetro = driver.find("/opt/usr/apps/vetrotvapp").unwrap();

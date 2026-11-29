@@ -87,6 +87,7 @@ pub struct FakeTransport {
     pub captures: std::collections::VecDeque<Result<String>>,
     pub pushed: Vec<(PathBuf, String)>,
     pub injected: Vec<String>,
+    pub captured: Vec<String>,
 }
 
 #[cfg(test)]
@@ -97,6 +98,7 @@ impl FakeTransport {
             captures: outputs.into_iter().map(Ok).collect(),
             pushed: Vec::new(),
             injected: Vec::new(),
+            captured: Vec::new(),
         }
     }
 }
@@ -111,7 +113,8 @@ impl Transport for FakeTransport {
         Ok(())
     }
 
-    fn capture(&mut self, _command: &str, _timeout: Duration) -> Result<Capture> {
+    fn capture(&mut self, command: &str, _timeout: Duration) -> Result<Capture> {
+        self.captured.push(command.to_owned());
         let output = self
             .captures
             .pop_front()
