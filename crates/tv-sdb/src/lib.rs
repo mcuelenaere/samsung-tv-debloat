@@ -55,8 +55,11 @@ fn check_id(id: &str) -> io::Result<()> {
 }
 
 /// pkgcmd, behind `0 appinstall`/`0 appuninstall`, ends with this on success.
+/// pkgcmd ends with `key[end] val[ok]`; Smart Hub's wascmd with
+/// `install completed` / `uninstall completed`.
 fn pkgcmd_ok(output: &[u8]) -> bool {
-    String::from_utf8_lossy(output).contains("key[end] val[ok]")
+    let text = String::from_utf8_lossy(output);
+    text.contains("key[end] val[ok]") || text.contains("install completed")
 }
 
 impl Device {
@@ -170,5 +173,15 @@ mod tests {
         assert!(check_id("a b").is_err());
         assert!(check_id("a;reboot").is_err());
         assert!(check_id("").is_err());
+    }
+
+    #[test]
+    fn pkgcmd_and_wascmd_results() {
+        assert!(pkgcmd_ok(b"... key[end] val[ok]\n"));
+        assert!(pkgcmd_ok(b"app_id[org.xbmc.kodi] install completed\n"));
+        assert!(pkgcmd_ok(b"app_id[org.xbmc.kodi] uninstall completed\n"));
+        assert!(!pkgcmd_ok(
+            b"app_id[org.xbmc.kodi] install failed[118, -11], reason: Author certificate not match\n"
+        ));
     }
 }
