@@ -5,6 +5,7 @@
 //! without the main CLI depending on the privileged rooting workspace.
 
 mod dispatch;
+mod package;
 mod sdb;
 mod ssh_key;
 
@@ -16,7 +17,7 @@ usage: tv <command> [arguments...]
 
   sdb ...                         native SDB client commands
   ssh-key add <tv> <public-key>   push a key for on-TV approval
-  package ...                     run the tv-pkg helper (host or on-TV build)
+  package <tv> ...                run the TV's tv-pkg over SSH
   root ...                        run the tv-root helper (privileged setup)
   setup ...                       run the tv-setup helper (one-shot setup)
 

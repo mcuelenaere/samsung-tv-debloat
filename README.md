@@ -116,6 +116,16 @@ and keys.
 - `ssh root@192.168.1.50`, if you passed `--key`.
 - To add another SSH key later, run `./tv ssh-key add 192.168.1.50 <key.pub>`
   and accept the fingerprint prompt on the TV.
+- Manage the installed components over SSH with `tv package`:
+
+  ```bash
+  ./tv package 192.168.1.50 list
+  ./tv package 192.168.1.50 status tv-blockd
+  ./tv package 192.168.1.50 install tv-setup-bundle/packages/tv-blockd.tvpkg
+  ```
+
+  It runs the TV's own `tv-pkg` as `root@<tv>`, so it needs the SSH key from
+  `--key` (or one added with `tv ssh-key add`).
 
 You can turn Developer Mode off afterwards. `tv setup` and `tv ssh-key add` go
 through Developer Mode, so turn it back on when you need them.
@@ -212,9 +222,9 @@ target/release/tv root <tv> --command 'id'
 target/release/tv setup <tv> --bundle <bundle-dir> --key ~/.ssh/id_ed25519.pub
 ```
 
-`tv` handles `sdb` and `ssh-key` itself. `tv package ...` delegates to a
-`tv-pkg` helper, and `tv root` / `tv setup` discover `tv-root` / `tv-setup`
-beside the executable (then on `PATH`). Release archives place the helpers
+`tv` handles `sdb`, `ssh-key` and `package` itself; `tv package` runs the
+TV's installed `tv-pkg` over the system `ssh`. `tv root` / `tv setup` discover
+`tv-root` / `tv-setup` beside the executable (then on `PATH`). Release archives place the helpers
 together; a sparse checkout simply omits the rooting ones.
 
 `tv ssh-key add` validates the public key locally and pushes it to
