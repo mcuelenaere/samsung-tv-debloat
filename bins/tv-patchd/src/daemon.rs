@@ -33,12 +33,15 @@ const COBALT_APP: &str = "com.samsung.tv.cobalt-yt";
 const APP_LAUNCHER: &str = "/usr/bin/app_launcher";
 /// The TV's owner user, the one apps run as.
 const OWNER_UID: &str = "5001";
-/// At most this many restarts of a YouTube that started unpatched in
-/// [`RELAUNCH_WINDOW`], so a launch that keeps failing cannot storm.
-const RELAUNCH_MAX: usize = 3;
-const RELAUNCH_WINDOW: Duration = Duration::from_secs(120);
-/// `app_launcher -s` is refused while the old app is still stopping.
-const STOPPING: Duration = Duration::from_secs(1);
+/// Restarts in a row that still leave YouTube unpatched before tv-patchd
+/// leaves it alone until it closes, so a launch that keeps failing cannot
+/// loop.
+const RELAUNCH_MAX: usize = 2;
+/// How long the old YouTube gets to exit: `app_launcher -s` is refused while
+/// it is still stopping.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+/// Tries of `app_launcher -s`, a second apart.
+const START_TRIES: usize = 3;
 /// The suite's dock, `org.tvauth.ui`'s second app.
 const DOCK_APP: &str = "org.tvauth.home";
 /// The manager, `org.tvauth.ui`'s main app.
@@ -173,16 +176,9 @@ struct Daemon {
     shared: Arc<Shared>,
     report: Report,
     setup_at: Option<Instant>,
-    /// Restarts of a YouTube that started unpatched.
-    relaunched: Relaunches,
-}
-
-/// When an unpatched YouTube was last restarted, and whether the rate limit
-/// has already been reported (so waiting is logged once, not every pass).
-#[derive(Default)]
-struct Relaunches {
-    at: Vec<Instant>,
-    limited: bool,
+    /// Restarts in a row of a YouTube that is still unpatched; back to 0 once
+    /// a pass finds none.
+    relaunched: usize,
 }
 
 fn log(message: &str) {
@@ -286,7 +282,7 @@ fn run() -> io::Result<()> {
         shared,
         report: Report::default(),
         setup_at: None,
-        relaunched: Relaunches::default(),
+        relaunched: 0,
     };
     let _ = fs::remove_file(SOCKET);
     let listener = UnixListener::bind(SOCKET)?;
@@ -615,24 +611,21 @@ impl Daemon {
     /// Cobalt is started directly, as Vetro launches it — not through the
     /// wrapper, which is the app that is missing at boot.
     ///
-    /// Runs in the pass itself, so two restarts cannot overlap; at most
-    /// [`RELAUNCH_MAX`] per [`RELAUNCH_WINDOW`]; only while `tizentube` is on,
-    /// the proxy is ready and the row is patched (the caller checks that).
+    /// Runs in the pass itself, so two restarts cannot overlap. After
+    /// [`RELAUNCH_MAX`] restarts in a row that still leave YouTube unpatched,
+    /// it is left alone until a pass finds none. Only while `tizentube` is
+    /// on, the proxy is ready and the row is patched (the caller checks that).
     fn relaunch_unpatched(&mut self, report: &mut Report) {
         let Some(pid) = unpatched_cobalt() else {
-            self.relaunched.limited = false;
+            self.relaunched = 0;
             return;
         };
-        let now = Instant::now();
-        self.relaunched
-            .at
-            .retain(|at| now.duration_since(*at) < RELAUNCH_WINDOW);
-        if self.relaunched.at.len() >= RELAUNCH_MAX {
-            if !self.relaunched.limited {
-                self.relaunched.limited = true;
+        if self.relaunched >= RELAUNCH_MAX {
+            if self.relaunched == RELAUNCH_MAX {
+                self.relaunched += 1; // logged once
                 log(&format!(
-                    "YouTube runs unpatched (pid {pid}); {RELAUNCH_MAX} restarts in {}s, waiting",
-                    RELAUNCH_WINDOW.as_secs()
+                    "YouTube runs unpatched (pid {pid}) after {RELAUNCH_MAX} restarts; \
+                     leaving it until it closes"
                 ));
             }
             return;
@@ -650,25 +643,40 @@ impl Daemon {
         log(&format!(
             "YouTube runs unpatched (pid {pid}); restarting it"
         ));
-        self.relaunched.at.push(now);
+        self.relaunched += 1;
         let _ = Command::new(APP_LAUNCHER)
             .args(["-t", COBALT_APP, "-u", OWNER_UID])
             .output();
-        thread::sleep(STOPPING);
-        // The value starts with a space: without it `app_launcher` reads
-        // `--base_url` as one of its own options (Vetro's launch).
-        match Command::new(APP_LAUNCHER)
-            .args(["-s", COBALT_APP, "-u", OWNER_UID, "USERDATA"])
-            .arg(format!(" {value}"))
-            .output()
-        {
-            Ok(output) if !output.status.success() => report.errors.push(format!(
-                "restart YouTube: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Ok(_) => {}
-            Err(error) => report.errors.push(format!("restart YouTube: {error}")),
+        // `-s` is refused while the old YouTube is still stopping, and a
+        // Cobalt that `-t` does not end (another app's) must not get a second
+        // one next to it.
+        let deadline = Instant::now() + STOP_WAIT;
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            if Instant::now() >= deadline {
+                report.errors.push(format!(
+                    "restart YouTube: pid {pid} still runs {}s after closing it",
+                    STOP_WAIT.as_secs()
+                ));
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
         }
+        let mut failure = String::new();
+        for _ in 0..START_TRIES {
+            // The value starts with a space: without it `app_launcher` reads
+            // `--base_url` as one of its own options (Vetro's launch).
+            match Command::new(APP_LAUNCHER)
+                .args(["-s", COBALT_APP, "-u", OWNER_UID, "USERDATA"])
+                .arg(format!(" {value}"))
+                .output()
+            {
+                Ok(output) if output.status.success() => return,
+                Ok(output) => failure = String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                Err(error) => failure = error.to_string(),
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        report.errors.push(format!("restart YouTube: {failure}"));
     }
 
     /// Install the latest TizenTube release from npm.

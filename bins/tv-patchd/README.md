@@ -28,17 +28,18 @@ its command line.
      cannot be patched for a while. A YouTube started in that window (the
      remote's key, voice) runs with Samsung's flags alone until it is closed,
      so every pass (60 s) looks at the command lines in `/proc` for Cobalt's
-     launcher with `dial_name=YouTube` and no `--content=` folder of ours,
-     closes that YouTube and starts it again with the patched flags
-     (`app_launcher -t`, then `-s com.samsung.tv.cobalt-yt -u 5001 USERDATA`).
-     A Cobalt that already has our flags is never touched; there are at most 3
-     restarts in 2 minutes, so restarts cannot storm.
+     launcher with exactly `--dial_name=YouTube` and no `--content=` folder at
+     all, closes that YouTube, waits up to 5 s for it to exit and starts it
+     again with the patched flags (`app_launcher -t`, then
+     `-s com.samsung.tv.cobalt-yt -u 5001 USERDATA`, up to 3 tries). A Cobalt
+     with any content folder (ours, Vetro's, TizenTube Standalone's) and other
+     Cobalt apps (`YouTubeTV`, `YouTubeKids`) are never touched. After 2
+     restarts in a row that leave YouTube unpatched, it is left alone until it
+     closes, so restarts cannot loop.
 2. **Trust.** A CA of its own (key root-only, in `/opt/tv-suite/var/patchd`)
    and a `www.youtube.com` certificate. The CA is added only to a copy of
    Cobalt's content folder (`…/share/tvs`, 2.6 MB), so no other app and not the
-   TV's trust store trusts it. Only that copy is trusted, so a Cobalt started
-   with another `--content` folder (Vetro's, TizenTube Standalone's) counts as
-   unpatched and is restarted the same way.
+   TV's trust store trusts it.
 3. **Proxy** on `127.0.0.2:8102`:
    - Every `CONNECT` is a plain tunnel, except `www.youtube.com:443`.
    - That one is TLS-terminated with our certificate and relayed request by
@@ -150,7 +151,7 @@ sysroot needs `libssl.so` (`toolchain/sysroot/fetch-tv-sysroot.sh`).
   argument list for a shim to extend.
 - The watch for an unpatched YouTube rides the row's own pass, once a minute:
   a YouTube started between boot and the row being patched can run unpatched
-  for up to that minute before it is restarted (at most 3 times in 2 minutes,
+  for up to that minute before it is restarted (at most 2 restarts in a row,
   and never while `tizentube` is off).
 - Declarative patch rules for other apps (`patches.d`): no second app needs
   one yet.

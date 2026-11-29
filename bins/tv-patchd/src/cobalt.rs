@@ -8,33 +8,29 @@
 //! process is recognised, from `/proc/<pid>/cmdline` (NUL-separated, read as
 //! root) rather than from `pgrep`.
 
-use crate::row;
-
 /// The Cobalt launcher the wrapper `9Ur5IzDKqV.TizenYouTube` starts.
 const LAUNCHER: &str = "com.samsung.tv.cobalt/bin/cobalt_launcher";
-/// Samsung's DIAL name for YouTube; another Cobalt app uses another one.
-const DIAL: &str = "dial_name=YouTube";
+/// Samsung's DIAL name for YouTube; another Cobalt app uses another one
+/// (`YouTubeTV`, `YouTubeKids`), so it is compared whole.
+const DIAL: &str = "--dial_name=YouTube";
 
-/// Whether this command line is Cobalt's launcher for Samsung's YouTube and
-/// lacks our `--content` folder, i.e. it started with Samsung's flags alone.
+/// Whether this command line is Cobalt's launcher for Samsung's YouTube with
+/// no `--content` folder at all, i.e. it started with Samsung's flags alone.
 ///
-/// Anything else — another app, an unreadable or empty command line, a
-/// Cobalt that already carries our folder — is left alone. A Cobalt pointed
-/// at someone else's folder (Vetro's, TizenTube Standalone's) counts as
-/// unpatched: only ours is served and trusted.
+/// Anything else is left alone: another app, another Cobalt app, an
+/// unreadable or empty command line, and any Cobalt with a content folder —
+/// ours, or one someone chose on purpose (Vetro's, TizenTube Standalone's).
+/// Flags are compared as whole words, whether they arrive as separate
+/// arguments or as one argument (the wrapper passes the value whole).
 pub fn unpatched(cmdline: &[u8]) -> bool {
-    let args: Vec<String> = cmdline
-        .split(|byte| *byte == 0)
-        .filter(|arg| !arg.is_empty())
-        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+    let text = String::from_utf8_lossy(cmdline);
+    let words: Vec<&str> = text
+        .split(|c: char| c == '\0' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
         .collect();
-    if args.is_empty() {
-        return false;
-    }
-    let ours = format!("--content={}", row::CONTENT);
-    args.iter().any(|arg| arg.contains(LAUNCHER))
-        && args.iter().any(|arg| arg.contains(DIAL))
-        && !args.iter().any(|arg| arg.contains(&ours))
+    words.iter().any(|word| word.ends_with(LAUNCHER))
+        && words.contains(&DIAL)
+        && !words.iter().any(|word| word.starts_with("--content="))
 }
 
 #[cfg(test)]
@@ -65,12 +61,6 @@ mod tests {
             "--base_url=https://www.youtube.com/tv",
             "--dial_name=YouTube",
         ])));
-        // Someone else's content folder is not ours: still unpatched.
-        assert!(unpatched(&cmdline(&[
-            LAUNCHER_PATH,
-            "--dial_name=YouTube",
-            "--content=/opt/usr/home/owner/share/vyt",
-        ])));
     }
 
     #[test]
@@ -81,10 +71,28 @@ mod tests {
             "--dial_name=YouTube",
             "--proxy=127.0.0.2:8102,direct:// --content=/opt/usr/home/owner/share/tvs",
         ])));
-        // Another Cobalt app.
+        // Someone else's content folder, chosen on purpose.
+        assert!(!unpatched(&cmdline(&[
+            LAUNCHER_PATH,
+            "--dial_name=YouTube",
+            "--content=/opt/usr/home/owner/share/vyt",
+        ])));
+        assert!(!unpatched(&cmdline(&[
+            LAUNCHER_PATH,
+            "--dial_name=YouTube --content=/opt/usr/home/owner/share/tts",
+        ])));
+        // Other Cobalt apps, including ones whose DIAL name starts with ours.
         assert!(!unpatched(&cmdline(&[
             LAUNCHER_PATH,
             "--dial_name=Netflix",
+        ])));
+        assert!(!unpatched(&cmdline(&[
+            LAUNCHER_PATH,
+            "--base_url=https://tv.youtube.com/ --dial_name=YouTubeTV",
+        ])));
+        assert!(!unpatched(&cmdline(&[
+            LAUNCHER_PATH,
+            "--dial_name=YouTubeKids",
         ])));
         // Not the Cobalt launcher.
         assert!(!unpatched(&cmdline(&[
