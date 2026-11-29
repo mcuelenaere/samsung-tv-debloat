@@ -126,7 +126,10 @@ pub fn inspect(
         let entry = archive
             .by_index_raw(index)
             .map_err(|_| MetaError::BadPackage("unreadable zip entry"))?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|_| MetaError::BadPackage("unreadable zip entry name"))?
+            .into_owned();
         if !is_safe_entry_name(&name) {
             return Err(MetaError::BadPackage("unsafe zip entry name"));
         }
@@ -346,7 +349,9 @@ fn signature_entries(archive: &mut ZipArchive<File>) -> (bool, bool) {
         let Ok(entry) = archive.by_index_raw(index) else {
             continue;
         };
-        let name = entry.name().to_owned();
+        let Ok(name) = entry.name() else {
+            continue;
+        };
         if name == AUTHOR_SIGNATURE {
             author = true;
         } else if is_signature_entry(&name) {

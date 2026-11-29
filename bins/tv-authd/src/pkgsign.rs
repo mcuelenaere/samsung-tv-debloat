@@ -200,7 +200,10 @@ fn extract(work: &Path, staged: &Path) -> Result<Vec<String>, SignError> {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| SignError::BadPackage(format!("cannot read entry: {error}")))?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|error| SignError::BadPackage(format!("cannot read entry name: {error}")))?
+            .into_owned();
         if !is_safe_entry_name(&name) {
             return Err(SignError::BadPackage(format!("unsafe entry name: {name}")));
         }

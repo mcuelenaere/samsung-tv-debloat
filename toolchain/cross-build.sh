@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile workspace members for the TV in a pinned Rust 1.85 container.
+# Cross-compile workspace members for the TV in a pinned Rust 1.89 container.
 #
 #   toolchain/cross-build.sh musl    build --locked --release -p tv-authd
 #   toolchain/cross-build.sh gnueabi build --locked --release -p tv-auth-ui
@@ -23,7 +23,7 @@ musl)
     exec docker run --rm \
         -v "$ROOT:/src" -w /src \
         -e CARGO_TARGET_DIR=/src/target/cross-musl \
-        rust:1.85.0-slim-bookworm@sha256:1829c432be4a592f3021501334d3fcca24f238432b13306a4e62669dec538e52 \
+        rust:1.89.0-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6 \
         sh -eu -c '
             rustup target add armv7-unknown-linux-musleabihf >/dev/null
             rustc --version
@@ -39,7 +39,7 @@ gnueabi)
         -v "$ROOT:/src" -w /src \
         -v "$ROOT/toolchain/sysroot/tv-6.5:/tv-sysroot:ro" \
         -e CARGO_TARGET_DIR=/src/target/cross-gnueabi \
-        rust:1.85.0-slim-bullseye@sha256:a78439ac2ee14dc1c2c188fef0ff0b197e1cc1918d4b3daf486776ac0f60029a \
+        rust:1.89.0-slim-bullseye@sha256:a7a758a6c8493b507a3d75fa4dc3f41e2902f8f2eeb124ae5527df3d625539e6 \
         sh -eu -c '
             apt-get update >/dev/null
             apt-get install -y --no-install-recommends \
