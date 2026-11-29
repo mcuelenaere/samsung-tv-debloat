@@ -1227,19 +1227,6 @@ fn processes() -> Vec<Process> {
         .collect()
 }
 
-fn counters() -> (Vec<[u64; 3]>, (u64, u64), (u64, u64)) {
-    let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
-    let vmstat = read("/proc/vmstat");
-    (
-        sysinfo::cpu_times(&read("/proc/stat")),
-        sysinfo::disk_sectors(&read("/proc/diskstats")),
-        (
-            sysinfo::vmstat(&vmstat, "pswpin"),
-            sysinfo::vmstat(&vmstat, "pswpout"),
-        ),
-    )
-}
-
 fn running_apps() -> Vec<(String, i32)> {
     Command::new("/usr/bin/app_launcher")
         .arg("-S")
@@ -1356,13 +1343,17 @@ impl Daemon {
     /// over half a second when that is stale.
     fn system(&mut self) -> Value {
         let take = |processes: &[Process]| {
-            let (cpu, disk, swap) = counters();
+            let read = |path: &str| fs::read_to_string(path).unwrap_or_default();
+            let vmstat = read("/proc/vmstat");
             Sample {
                 at: Instant::now(),
-                cpu,
+                cpu: sysinfo::cpu_times(&read("/proc/stat")),
                 ticks: processes.iter().map(|p| (p.pid, p.ticks)).collect(),
-                disk,
-                swap,
+                disk: sysinfo::disk_sectors(&read("/proc/diskstats")),
+                swap: (
+                    sysinfo::vmstat(&vmstat, "pswpin"),
+                    sysinfo::vmstat(&vmstat, "pswpout"),
+                ),
                 npu: fs::read_to_string("/proc/interrupts")
                     .ok()
                     .and_then(|text| sysinfo::interrupts(&text, "triv2")),
