@@ -5,12 +5,26 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
-fn copied_tv() -> (tempfile::TempDir, std::path::PathBuf) {
+// Each test writes executables and then runs them. On Linux a sibling test's
+// fork inherits the still-open write fd until it execs, so running the fresh
+// file fails with ETXTBSY. Serialize the tests: each holds this guard from
+// writing its files until its processes have exited.
+static EXEC_LOCK: Mutex<()> = Mutex::new(());
+
+fn copied_tv() -> (
+    MutexGuard<'static, ()>,
+    tempfile::TempDir,
+    std::path::PathBuf,
+) {
+    let guard = EXEC_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let tv = dir.path().join("tv");
     fs::copy(env!("CARGO_BIN_EXE_tv"), &tv).unwrap();
-    (dir, tv)
+    (guard, dir, tv)
 }
 
 fn helper(path: &std::path::Path, body: &str) {
@@ -20,7 +34,7 @@ fn helper(path: &std::path::Path, body: &str) {
 
 #[test]
 fn runs_a_helper_beside_the_executable() {
-    let (dir, tv) = copied_tv();
+    let (_guard, dir, tv) = copied_tv();
     helper(
         &dir.path().join("tv-example"),
         "echo helper; printf 'arg=%s\\n' \"$@\"; echo err >&2; exit 7",
@@ -39,7 +53,7 @@ fn runs_a_helper_beside_the_executable() {
 
 #[test]
 fn falls_back_to_path_when_opted_in() {
-    let (dir, tv) = copied_tv();
+    let (_guard, dir, tv) = copied_tv();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     helper(&bin.join("tv-pathonly"), "echo from-path");
@@ -67,7 +81,7 @@ fn falls_back_to_path_when_opted_in() {
 
 #[test]
 fn unknown_helper_is_an_ordinary_error() {
-    let (dir, tv) = copied_tv();
+    let (_guard, dir, tv) = copied_tv();
     let output = Command::new(&tv)
         .arg("does-not-exist")
         .env("TV_NO_PATH_HELPERS", "1")
@@ -84,7 +98,7 @@ fn unknown_helper_is_an_ordinary_error() {
 
 #[test]
 fn builtins_win_over_helpers() {
-    let (dir, tv) = copied_tv();
+    let (_guard, dir, tv) = copied_tv();
     helper(&dir.path().join("tv-sdb"), "echo helper-sdb");
     let output = Command::new(&tv).args(["sdb", "--help"]).output().unwrap();
     assert!(output.status.success());
@@ -95,7 +109,7 @@ fn builtins_win_over_helpers() {
 
 #[test]
 fn ssh_key_rejects_invalid_input_before_contacting_a_tv() {
-    let (dir, tv) = copied_tv();
+    let (_guard, dir, tv) = copied_tv();
     let key = dir.path().join("bad.pub");
     fs::write(&key, "ssh-rsa not-a-real-key\n").unwrap();
     let output = Command::new(&tv)
