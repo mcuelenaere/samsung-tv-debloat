@@ -601,7 +601,7 @@ impl Daemon {
         let body = tv_tizen::http::get(&script_url(&version), MAX_SCRIPT, 60)?;
         let info = ScriptInfo {
             version: version.clone(),
-            sha256: format!("{:x}", Sha256::digest(&body)),
+            sha256: sha256_hex(&body),
         };
         fs::write(script_file(&version), &body).map_err(|error| error.to_string())?;
         save_json(SCRIPT_INFO, &info).map_err(|error| error.to_string())?;
@@ -617,11 +617,15 @@ impl Daemon {
     }
 }
 
+fn sha256_hex(body: &[u8]) -> String {
+    Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The script's bytes, downloaded once and checked against its SHA-256 on
 /// every load.
 fn ensure_script(info: &ScriptInfo) -> Result<Vec<u8>, String> {
     let path = script_file(&info.version);
-    let matches = |body: &[u8]| format!("{:x}", Sha256::digest(body)) == info.sha256;
+    let matches = |body: &[u8]| sha256_hex(body) == info.sha256;
     if let Ok(body) = fs::read(&path) {
         if matches(&body) {
             return Ok(body);
