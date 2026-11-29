@@ -1181,7 +1181,7 @@ mod tests {
                 process(586, "kworker/2:2", 1.1, 0, "kernel", 0),
                 process(2933, "tv-blockd", 6.0, 4_000, "tv-blockd.service", 6_000),
                 process(2016, "DN_v.home.media", 0.9, 64_000, "com.samsung.tv.home.media", 300),
-                process(700, "nagsam-daemon", 0.2, 20_000, "nagsam-daemon.service", 3),
+                process(700, "mystery-daemon", 0.2, 20_000, "mystery-daemon.service", 3),
                 process(800, "kodi.bin", 1.0, 90_000, "org.example.kodi", 4_000),
             ],
             "units": [
@@ -1189,8 +1189,8 @@ mod tests {
                  "description": "AvoutputControl-launcher service"},
                 {"unit": "tv-blockd.service", "active": "active", "sub": "running",
                  "description": "tv-blockd blocker"},
-                {"unit": "nagsam-daemon.service", "active": "active", "sub": "running",
-                 "description": "NagSam Middleware daemon"},
+                {"unit": "mystery-daemon.service", "active": "active", "sub": "running",
+                 "description": "Mystery Middleware daemon"},
                 {"unit": "rct-service.service", "active": "failed", "sub": "failed",
                  "description": "Listening and parsing RCT table in the stream.",
                  "result": "start-limit-hit", "restarts": 10, "exit_code": "1", "exit_status": "0"},
@@ -1254,11 +1254,11 @@ mod tests {
         );
         let system = snapshot();
         assert_eq!(
-            info(&system, "nagsam-daemon.service"),
+            info(&system, "mystery-daemon.service"),
             (
                 Group::System,
-                "NagSam Middleware daemon".to_owned(),
-                "A Samsung service; Samsung only calls it \u{201c}NagSam Middleware daemon\u{201d}."
+                "Mystery Middleware daemon".to_owned(),
+                "A Samsung service; Samsung only calls it \u{201c}Mystery Middleware daemon\u{201d}."
                     .to_owned()
             )
         );
