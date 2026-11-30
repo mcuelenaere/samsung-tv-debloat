@@ -54,11 +54,13 @@ fail() {
 # Packages' undo commands run /run/opt/tv-suite/bin/<daemon>, the same private
 # bind of /opt/tv-suite/bin the daemon units use (UEP refuses ELFs in /opt);
 # the leading "-" skips it on a fresh TV where the directory is not there yet.
+# tv-pkg itself runs through that bind too: unsigned ELFs only execute from
+# read-only mounts, so the writable $RUN copy is refused on some firmware.
 tvpkg() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
         -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
-        "$RUN/tv-pkg" "$@" </dev/null
+        /run/opt/tv-suite/bin/tv-pkg "$@" </dev/null
 }
 
 sha_file() {
@@ -243,8 +245,9 @@ EOF
 
 mkdir -p "$RUN"
 chmod 700 "$RUN"
-cp "$ROOT/tv-pkg" "$RUN/tv-pkg"
-chmod 700 "$RUN/tv-pkg"
+mkdir -p /opt/tv-suite/bin
+cp "$ROOT/tv-pkg" /opt/tv-suite/bin/tv-pkg
+chmod 700 /opt/tv-suite/bin/tv-pkg
 
 if [ -n "$UNINSTALL" ]; then
     uninstall
@@ -292,9 +295,9 @@ while read -r id path _ <&3; do
     # when missing).
     if [ "$id" = tv-authd ]; then
         [ -x /opt/tv-auth/tv-authd ] || fail "tv-authd binary missing after install"
-        cp /opt/tv-auth/tv-authd "$RUN/tv-authd"
-        chmod 700 "$RUN/tv-authd"
-        "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
+        mkdir -p /run/opt/tv-auth
+        mount -o bind,ro /opt/tv-auth /run/opt/tv-auth
+        /run/opt/tv-auth/tv-authd --enroll-trust >/dev/null || fail "trust enrollment failed"
         systemctl try-restart tv-authd.service >/dev/null 2>&1 || true
     fi
 done 3<<EOF
