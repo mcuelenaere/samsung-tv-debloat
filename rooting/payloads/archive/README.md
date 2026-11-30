@@ -69,3 +69,22 @@ out/legacy/TvArchiveRoot.dll
 `--archive-legacy-payload-dir` (or `TV_ARCHIVE_PAYLOAD` /
 `TV_ARCHIVE_LEGACY_PAYLOAD`). Host OpenSSL is required at run time, not just at
 build time, because each attempt generates and signs a fresh key.
+
+## Bring-up helpers
+
+Two Cargo examples prepare runs **without** contacting a TV, for hosts that
+cannot run `tv-root`/`tv-setup` themselves:
+
+```sh
+cargo run -p tv-root --example prepare_archive -- 'id'
+cargo run -p tv-root --example prepare_setup -- rooting/out/setup-bundle
+```
+
+`prepare_archive` prints the package, staging directory, host artifact
+directory and the exact invocation for one root command. `prepare_setup` does
+the same for a full install and additionally prints one `push <local> <remote>`
+line per file to stage, so a manual install is: push those files, capture
+`invocation`, then remove the staging directory and the two `on-demand` files.
+Both keep their host artifacts, including a **private key**, for the manual run;
+delete that directory when finished. `prepare_setup` assumes the .NET 6 runtime
+— change its `runtime` value for a .NET Core 3.1 target.

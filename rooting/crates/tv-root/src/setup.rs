@@ -293,7 +293,7 @@ fn stage_and_execute<T: Transport>(
 }
 
 /// The thin on-TV driver invocation, shared by both root routes.
-fn driver_command(staging: &str, run_dir: &str, options: &SetupOptions) -> String {
+pub fn driver_command(staging: &str, run_dir: &str, options: &SetupOptions) -> String {
     let mut command = format!(
         "cat {}/setup-driver.sh | /bin/sh -s -- --root {} --run {} --plan {}/setup-plan",
         inject::shell_quote(staging),

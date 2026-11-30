@@ -12,5 +12,6 @@ rooting/**/out/
 rooting/**/bin/
 rooting/**/obj/
 rooting/payloads/persistence/backups/
+.m2/
 *.tvpkg
 *.setup.tar
