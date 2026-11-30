@@ -33,8 +33,10 @@ _tve_handoff() {
         [ "$(/usr/bin/cat "$_tve_v")" = "$(/usr/bin/cat "$_tve_e/cache_version.orig")" ] &&
         /usr/bin/sync || { _tve_log disarm_failed; return 0; }
 
-    # 2. Real-init alias, verified to be the stock inode.
+    # 2. Real-init alias, verified to be the stock inode. Private: / is shared,
+    #    so the cover mounted over its source below would propagate onto it.
     { : > "$_tve_real" && /usr/bin/mount --bind "$_tve_sd" "$_tve_real" &&
+        /usr/bin/mount --make-private "$_tve_real" &&
         [ "$_tve_real" -ef "$_tve_sd" ]; } ||
         { _tve_log alias_failed; /usr/bin/umount -l "$_tve_real" 2>/dev/null; return 0; }
 
