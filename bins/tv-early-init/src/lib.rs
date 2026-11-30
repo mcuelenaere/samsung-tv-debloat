@@ -91,7 +91,7 @@ pub fn parse_policy(input: &str) -> Result<Policy, String> {
 }
 
 fn valid_unit(unit: &str) -> bool {
-    let suffix = [".service", ".timer", ".path", ".socket"];
+    let suffix = [".service", ".timer", ".path", ".socket", ".busname"];
     !unit.is_empty()
         && unit.len() < 256
         && suffix.iter().any(|suffix| unit.ends_with(suffix))
@@ -687,10 +687,17 @@ mod tests {
     #[test]
     fn policy_is_strict_and_deduplicated() {
         let policy = parse_policy(
-            "# comment\nmask dlogutil.service\nmask swu-auto-upgrade.timer\nmask dlogutil.service\n",
+            "# comment\nmask dlogutil.service\nmask swu-auto-upgrade.timer\nmask dlogutil.service\nmask org.tizen.tv.logger.busname\n",
         )
         .unwrap();
-        assert_eq!(policy.masks, ["dlogutil.service", "swu-auto-upgrade.timer"]);
+        assert_eq!(
+            policy.masks,
+            [
+                "dlogutil.service",
+                "swu-auto-upgrade.timer",
+                "org.tizen.tv.logger.busname"
+            ]
+        );
         assert!(!policy.hosts);
         assert!(parse_policy("mask a.service\nhosts\n").unwrap().hosts);
         for invalid in [
