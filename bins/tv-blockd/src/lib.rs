@@ -6,6 +6,8 @@ pub mod policy;
 
 pub mod record;
 
+pub mod services;
+
 pub mod sysinfo;
 
 pub mod update;

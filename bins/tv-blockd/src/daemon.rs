@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
+use tv_blockd::services::{self, Services, SERVICES};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
 
@@ -21,7 +22,10 @@ const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
 const CHANGES: &str = "/opt/tv-suite/var/changes.json";
 const RUN_DIR: &str = "/run/tv-suite";
 const HOSTS_FILE: &str = "/run/tv-suite/hosts";
-const HOSTS_ORIGINAL: &str = "/run/tv-suite/hosts.original";
+/// The TV's own `/etc/hosts`, kept on /opt: after an early-boot bind (Phase 4)
+/// PID 1's `/etc/hosts` is already ours from the first moment, so a copy made
+/// at runtime would capture the blocked file.
+const HOSTS_ORIGINAL: &str = "/opt/tv-suite/var/hosts.original";
 const SOCKET: &str = "/run/tv-suite/blockd.sock";
 const LOG: &str = "/run/tv-suite/blockd.log";
 const MAX_LOG_BYTES: u64 = 256 * 1024;
@@ -74,126 +78,6 @@ const HOME_APPS: &[&str] = &[
     "com.samsung.tv.home.art",
 ];
 const HOME_GRACE: Duration = Duration::from_secs(60);
-/// Samsung services an option stops, for as long as it is on: their units
-/// are runtime-masked (gone at the next boot) and stopped, their processes
-/// killed and their apps closed. Switching the option off unmasks the units
-/// and starts the ones it stopped. Units and apps that do not exist on a TV
-/// are harmless: the lists cover several models.
-struct Services {
-    /// The option in [`Config`] and the key in the report.
-    key: &'static str,
-    units: &'static [&'static str],
-    processes: &'static [&'static str],
-    /// Closed when the option is switched on (and once after each start of
-    /// tv-blockd); they are not restarted, their services start them again.
-    apps: &'static [&'static str],
-    /// `ConditionPathExists=!` files under /tmp (gone at reboot) that keep
-    /// units from starting.
-    brakes: &'static [&'static str],
-}
-
-const SERVICES: &[Services] = &[
-    Services {
-        // The firmware update stack (`update::UNITS`); the vconf switches
-        // and the tmpfs markers the lock also holds are in
-        // `reconcile_update_vconf` / `reconcile_update_lock`. `otn_lock` was
-        // a vconf-only option before, and masking its units through this
-        // table is what makes every unit reversible: off unmasks them and
-        // starts what was stopped. Samsung's preview updater runs as an
-        // amd-launched app rather than through its unit (tv-living,
-        // 2026-11-29), so it is closed here as well.
-        key: "otn_lock",
-        units: update::UNITS,
-        processes: &[],
-        apps: &["com.samsung.tv.preview-updater"],
-        brakes: &[],
-    },
-    Services {
-        key: "telemetry",
-        units: &[
-            "canalysis.service",
-            "canalysis-service.service",
-            "adagent-service.service",
-            "dlog_logger.service",
-            "ep-agent.service",
-            "faultmgr.service",
-            "smart_deadlock.service",
-            "trace_manager.service",
-            "pisa-service.service",
-            "pisa-service.path",
-            "vision-data-recognition-service.service",
-            "elt-daemon.service",
-            "emergency-log-transmitter.service",
-            "contents-recognition-service.service",
-            "contents-ui-detector-service.service",
-            "mirroring-recognition-manager.service",
-            "kpi-logging.service",
-            "devicetracker.service",
-            // Hardware early-warning and KPI events; other programs only
-            // write its `db/sp-kpi/*` counters, nothing calls it.
-            "org.tizen.tv.sp-kpi.service",
-            // Collects dumps and logs and uploads them; abnormal_user_behavior
-            // (Requires= it) records "unusual use" sessions for it.
-            "abnormal_user_behavior.service",
-            "issue_report_agent.service",
-            // Viewing history (SmartDB.db), its agent (Adaptive Volume and
-            // picture-mode learning, idle with AI features off) and
-            // activity guessing (presence/segment modes from DLF data).
-            // Their bus names have no D-Bus activation file, so callers
-            // (CloudServerAgent, sp-kpi, Home's ContextAware binding) get
-            // ServiceUnknown at once (tested on tv-living, 2026-11-30).
-            "com.samsung.tv.context-aware-service.service",
-            "com.samsung.tv.context-aware-agent.service",
-            "com.samsung.tv.activity-inference-service.service",
-            // Starts the menu detector ACR uses (contents-ui-detector, above)
-            // and, on request, ai-cc-position-service (moves subtitles away
-            // from on-screen text).
-            "screen-analysis-service-manager.service",
-            // Starts the promotions app at boot (`app_launcher -s`).
-            "org.tizen.dseal.service",
-            // DLF (`org.tizen.tv.logger`, `org.tizen.tv.dataservice`): the
-            // event-log hub behind libCLogger, which deviced, screend, the
-            // players and ~100 more link, and tvs-ht
-            // (`com.samsung.ht.IControl`), Samsung's diagnostic dump
-            // service, which starts hitcomp. Their names are D-Bus
-            // activatable: systemd's generated `.busname` units hold them
-            // and queue calls for the service, so with only the service
-            // masked every call waits out the 25 s D-Bus timeout. With the
-            // `.busname` units stopped too, callers get ServiceUnknown in
-            // ~25 ms (tested on tv-living, 2026-11-30).
-            "data-service.service",
-            "org.tizen.tv.logger.busname",
-            "org.tizen.tv.dataservice.busname",
-            "tvs-ht.service",
-            "com.samsung.ht.IControl.busname",
-        ],
-        processes: &["EdgeScraper", "contents-ott-detector"],
-        // Promotions (broadcast RCT links, streaming-trial offers) and the
-        // dlog recorder tvs-ht starts; amd restarts neither.
-        apps: &["org.tizen.dseal", "com.samsung.hitcomp"],
-        brakes: &["/tmp/eltlaunch.cond"],
-    },
-    Services {
-        key: "airplay",
-        units: &[
-            "com.samsung.tv.airplay-service.service",
-            "com.samsung.tv.airplay-service.path",
-            "com.samsung.tv.airplay-service-2.service",
-            "com.samsung.tv.airplay-service-2.path",
-        ],
-        processes: &[],
-        apps: &["com.samsung.tv.airplay-app", "com.samsung.tv.airplay-app-2"],
-        brakes: &[],
-    },
-    Services {
-        key: "multiview_preload",
-        units: &["com.samsung.tv.multiscreen.service"],
-        processes: &[],
-        apps: &["com.samsung.tv.multiscreen"],
-        brakes: &[],
-    },
-];
-
 /// Permanent options: service apps that amd restarts, disabled in pkgmgr's
 /// database with `pkgcmd -D --global`. That outlives a reboot and tv-blockd,
 /// so `Changes::disabled` records each app tv-blockd disabled; switching the
@@ -604,6 +488,38 @@ fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut poll, 1, millis) > 0 }
 }
 
+/// Keeps the early-boot policy in step with the options. It is rewritten only
+/// when it changes, and fsynced: `tv-early-init` reads it on the next armed
+/// boot, and a torn file would fail open (no early masks).
+fn reconcile_early_policy(config: &Config, report: &mut Report) {
+    let policy = services::early_policy(config);
+    if fs::read_to_string(services::EARLY_POLICY).ok().as_deref() == Some(policy.as_str()) {
+        return;
+    }
+    let temporary = format!("{}.tmp", services::EARLY_POLICY);
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(policy.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary, services::EARLY_POLICY));
+    match written {
+        Ok(()) => log(&format!(
+            "early policy: {} masks",
+            policy
+                .lines()
+                .filter(|line| line.starts_with("mask "))
+                .count()
+        )),
+        Err(error) => report.errors.push(format!("early policy: {error}")),
+    }
+}
+
 fn save_json(path: &str, value: &impl Serialize) -> io::Result<()> {
     let temporary = format!("{path}.tmp");
     let bytes = serde_json::to_vec_pretty(value)
@@ -711,6 +627,7 @@ impl Daemon {
         self.reconcile_services(&mut report);
         self.reconcile_update_lock(&mut report);
         self.reconcile_disables(&mut report);
+        reconcile_early_policy(&self.config, &mut report);
         for error in &report.errors {
             log(error);
         }
@@ -799,6 +716,11 @@ impl Daemon {
                 return;
             }
             let _ = fs::set_permissions(HOSTS_FILE, fs::Permissions::from_mode(0o644));
+            if let Err(error) = save_early_hosts(&content) {
+                report
+                    .errors
+                    .push(format!("write {}: {error}", services::EARLY_HOSTS));
+            }
             self.written_hosts = Some(content);
         }
         for ((_, namespace), pid) in &namespaces {
@@ -1126,6 +1048,10 @@ impl Daemon {
 
     /// Unmasks a service option's units and starts the ones tv-blockd
     /// stopped. Processes it killed come back at the next boot.
+    // ponytail: units held by an armed early-boot policy never started, so
+    // none are recorded as stopped and none are started here; they come back
+    // at the next boot (the policy is regenerated without them) or on demand.
+    // Upgrade: start the option's units that are enabled on stock.
     fn restore_services(&mut self, services: &Services) {
         let units: Vec<String> = services.units.iter().map(|unit| unit.to_string()).collect();
         for brake in services.brakes {
@@ -1867,18 +1793,44 @@ fn pkgcmd(flag: &str, app: &str) -> io::Result<()> {
 }
 
 /// The TV's own `/etc/hosts`, saved before the first mount.
+/// The TV's own hosts entries: PID 1's `/etc/hosts` while it is not ours
+/// (saved, so a firmware change is picked up), else the saved copy.
 fn original_hosts() -> String {
+    let current = fs::read_to_string("/proc/1/root/etc/hosts").unwrap_or_default();
+    if !current.is_empty() && !current.starts_with(HOSTS_MARKER) {
+        if fs::read_to_string(HOSTS_ORIGINAL).ok().as_deref() != Some(current.as_str()) {
+            let _ = fs::write(HOSTS_ORIGINAL, &current);
+        }
+        return current;
+    }
     if let Ok(saved) = fs::read_to_string(HOSTS_ORIGINAL) {
         return saved;
     }
-    let current = fs::read_to_string("/proc/1/root/etc/hosts").unwrap_or_default();
-    let original = if current.is_empty() || current.starts_with(HOSTS_MARKER) {
-        "127.0.0.1 localhost\n::1 localhost\n".to_owned()
-    } else {
-        current
-    };
-    let _ = fs::write(HOSTS_ORIGINAL, &original);
-    original
+    // The /run copy is what builds before Phase 4 kept: an upgrade in the
+    // middle of a boot has only that one.
+    match fs::read_to_string("/run/tv-suite/hosts.original") {
+        Ok(saved) => {
+            let _ = fs::write(HOSTS_ORIGINAL, &saved);
+            saved
+        }
+        Err(_) => "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
+    }
+}
+
+/// Persists the generated hosts file for the next boot's early bind:
+/// replaced atomically and fsynced, since `tv-early-init` copies it before
+/// anything can repair it.
+fn save_early_hosts(content: &str) -> io::Result<()> {
+    let temporary = format!("{}.tmp", services::EARLY_HOSTS);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(temporary, services::EARLY_HOSTS)
 }
 
 /// One pid per distinct mount namespace, PID 1's first.
