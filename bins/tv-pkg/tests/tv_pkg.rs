@@ -597,6 +597,14 @@ fn unexpected_or_modified_destinations_are_refused() {
     assert_eq!(snapshot(env.root()), before);
     assert!(env.runner.take_log().is_empty());
 
+    // An unowned file that already has the package's content is adopted.
+    fs::write(env.path("/opt/tv-suite/bin/tv-blockd"), b"binary-v1").unwrap();
+    tv_pkg::install(&env.ctx(), &v1).unwrap();
+    assert!(tv_pkg::status(&env.ctx(), "tv-blockd")
+        .unwrap()
+        .1
+        .is_empty());
+
     // A local edit to an owned file is refused on update.
     let env = Env::new();
     let v1 = native_package(&env, "v1.tvpkg", b"binary-v1");
@@ -858,6 +866,36 @@ fn an_interrupted_install_is_rolled_back_by_the_next_run() {
         log.contains(&"systemctl start tv-blockd.service".to_owned()),
         "{log:?}"
     );
+}
+
+#[test]
+fn a_unit_that_cannot_restart_does_not_wedge_recovery() {
+    let env = Env::new();
+    tv_pkg::install(&env.ctx(), &native_package(&env, "v1.tvpkg", b"binary-v1")).unwrap();
+    let crashing = Crashes(FakeRunner::default());
+    *crashing.0.active.borrow_mut() = env.runner.active.borrow().clone();
+    let ctx = Context {
+        runner: &crashing,
+        ..env.ctx()
+    };
+    let v2 = native_package(&env, "v2.tvpkg", b"binary-v2");
+    let crashed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tv_pkg::install(&ctx, &v2)));
+    assert!(crashed.is_err());
+    assert_eq!(txn_dirs(&env).len(), 1);
+
+    // The rollback cannot restart the unit (say its runtime file was deleted
+    // while it ran). The files are restored, so recovery finishes and the
+    // install that triggered it goes ahead.
+    *env.runner.active.borrow_mut() = crashing.0.active.borrow().clone();
+    *env.runner.fail.borrow_mut() = Some("systemctl start tv-blockd.service".into());
+    tv_pkg::install(&env.ctx(), &v2).unwrap();
+    assert!(txn_dirs(&env).is_empty());
+    assert_eq!(
+        fs::read(env.path("/opt/tv-suite/bin/tv-blockd")).unwrap(),
+        b"binary-v2"
+    );
+    assert!(env.runner.active.borrow().contains("tv-blockd.service"));
 }
 
 #[test]

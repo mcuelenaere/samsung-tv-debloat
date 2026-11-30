@@ -28,6 +28,10 @@ ExecStart=/run/opt/tv-sshd/bin/dropbear -F -E -D /opt/tv-sshd -r /opt/tv-sshd/dr
 StandardError=append:/run/dropbear.log
 Restart=always
 RestartSec=2
+# Stopping the unit ends only the listener, not open sessions (like sshd's
+# unit): `tv package install tv-dropbear.tvpkg` over SSH stops dropbear, and
+# the default control-group mode would kill tv-pkg mid-transaction with it.
+KillMode=process
 
 [Install]
 # Inert: the boot hook starts this unit.
