@@ -40,13 +40,16 @@ mod payload_tests {
         assert!(driver.contains("BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin"));
         assert!(driver.contains("\"$@\" </dev/null"));
         // The wrapper is the only place tv-pkg runs.
-        assert_eq!(driver.matches("\"$RUN/tv-pkg\" \"$@\"").count(), 1);
+        assert_eq!(driver.matches("\"/run$BOOT/tv-pkg\" \"$@\"").count(), 1);
         for verb in ["install", "status", "remove"] {
-            assert!(
-                !driver.contains(&format!("\"$RUN/tv-pkg\" {verb}")),
-                "{verb}"
-            );
+            assert!(!driver.contains(&format!("/tv-pkg\" {verb}")), "{verb}");
         }
+        // Tizen 9 refuses ELFs on tmpfs even through a read-only bind:
+        // nothing may run from $RUN, only from read-only binds of /opt.
+        assert!(driver.contains("BOOT=/opt/"));
+        assert!(driver.contains("BindReadOnlyPaths=$BOOT:/run$BOOT"));
+        assert!(!driver.contains("BindReadOnlyPaths=$RUN"));
+        assert!(!driver.contains("\"$RUN/tv-"));
     }
 
     #[test]
@@ -97,7 +100,9 @@ mod payload_tests {
     fn setup_driver_creates_trust_before_tv_authd_enrolls_it() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
         let create = driver.find("\nensure_trust\n").unwrap();
-        let enroll = driver.find("\"$RUN/tv-authd\" --enroll-trust").unwrap();
+        let enroll = driver
+            .find("privileged /run/opt/tv-auth/tv-authd --enroll-trust")
+            .unwrap();
         assert!(create < enroll);
         assert!(driver.contains("an old trust mount is still active"));
     }
