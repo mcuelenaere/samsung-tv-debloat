@@ -54,7 +54,6 @@ pub struct PersistenceBundle {
 #[serde(deny_unknown_fields)]
 pub struct SetupManifest {
     pub format: u32,
-    pub target_build: String,
     pub bundle_sha256: String,
     pub fdet: FdetBundle,
     pub tv_pkg: BundleFile,
@@ -102,9 +101,6 @@ impl Bundle {
                 "unsupported setup manifest format {}",
                 manifest.format
             )));
-        }
-        if manifest.target_build.trim().is_empty() {
-            return Err(Error::bundle("setup manifest has an empty target build"));
         }
         let expected = bundle_digest(&manifest);
         if manifest.bundle_sha256 != expected {
@@ -243,11 +239,7 @@ pub fn digest_rows(manifest: &SetupManifest) -> Vec<String> {
 /// Must match `tv-bundle`'s digest exactly.
 pub fn bundle_digest(manifest: &SetupManifest) -> String {
     let rows = digest_rows(manifest);
-    sha256(
-        [manifest.target_build.as_str(), rows.join("\n").as_str()]
-            .join("\n")
-            .as_bytes(),
-    )
+    sha256(rows.join("\n").as_bytes())
 }
 
 /// A non-blocking, per-target setup lock. The file lives in the host temporary
@@ -338,7 +330,6 @@ pub mod tests {
             .collect();
         let mut manifest = SetupManifest {
             format: FORMAT,
-            target_build: "T-PTMAKUC-REL-202310071804".into(),
             bundle_sha256: String::new(),
             fdet: FdetBundle {
                 modern: FdetVariant {
@@ -397,7 +388,7 @@ pub mod tests {
         assert!(error.to_string().contains("relative and plain"), "{error}");
 
         let (dir, mut manifest) = fixture();
-        manifest.target_build = "T-OTHER".into();
+        manifest.bundle_sha256 = "0".repeat(64);
         std::fs::write(
             dir.path().join("setup-manifest.json"),
             serde_json::to_vec_pretty(&manifest).unwrap(),

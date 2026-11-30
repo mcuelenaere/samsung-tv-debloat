@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage: tv-bundle package <spec.json> --source <dir> --output <file.tvpkg>
-       tv-bundle setup --source <dir> --target-build <build> --output <manifest.json> [--order <file>]
+       tv-bundle setup --source <dir> --output <manifest.json> [--order <file>]
        tv-bundle hash <file>
 
 `setup` expects fdet/{modern,legacy}/, tv-pkg, setup-driver.sh and the files
@@ -66,14 +66,9 @@ fn package(args: &[String]) -> Result<(), String> {
 }
 
 fn setup(args: &[String]) -> Result<(), String> {
-    let (source, output) = flags(args, &["--source", "--output", "--target-build", "--order"])?;
+    let (source, output) = flags(args, &["--source", "--output", "--order"])?;
     let source = source.ok_or("setup needs --source <dir>")?;
     let output = output.ok_or("setup needs --output <manifest.json>")?;
-    let target = args
-        .iter()
-        .position(|arg| arg == "--target-build")
-        .and_then(|index| args.get(index + 1))
-        .ok_or("setup needs --target-build <build>")?;
     let order = args
         .iter()
         .position(|arg| arg == "--order")
@@ -100,7 +95,6 @@ fn setup(args: &[String]) -> Result<(), String> {
     };
     let manifest = tv_bundle::build_setup_manifest(
         std::path::Path::new(&source),
-        target,
         &order,
         std::path::Path::new(&output),
     )

@@ -73,18 +73,8 @@ pub fn run<T: Transport>(transport: &mut T, options: &SetupOptions) -> Result<Se
         .transpose()?;
     transport.require_shell_injection()?;
 
+    // The bundle is build-agnostic: the profile gate decides which TVs it fits.
     let assessment = preflight(transport)?;
-    let build = assessment
-        .fingerprint
-        .build_id
-        .as_deref()
-        .ok_or_else(|| Error::compatibility("build ID was not observed"))?;
-    if build != bundle.manifest.target_build {
-        return Err(Error::compatibility(format!(
-            "setup bundle targets {}, TV reports {build}",
-            bundle.manifest.target_build
-        )));
-    }
     assessment.require_compatible()?;
 
     let runtime = runtime(transport)?;
@@ -268,7 +258,6 @@ pub fn plan(
 ) -> String {
     let mut lines = vec![
         "format=1".to_owned(),
-        format!("target_build={}", bundle.manifest.target_build),
         format!("bundle_sha256={}", bundle.manifest.bundle_sha256),
         format!("runtime={}", runtime.as_str()),
         format!("staging={staging}"),
@@ -399,7 +388,6 @@ mod tests {
     #[test]
     fn stages_only_the_selected_payload_and_packages_then_runs_the_driver() {
         let (dir, manifest) = fixture();
-        assert_eq!(manifest.target_build, "T-PTMAKUC-REL-202310071804");
         let outputs = vec![
             format!("{TESTED}[exit:test-token:0]\n"),
             "/usr/share/dotnet.tizen/netcoreapp/3.1.3\n[exit:test-token:0]\n".into(),
@@ -430,13 +418,28 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_different_target_build_before_staging() {
+    fn one_bundle_serves_every_compatible_build() {
         let (dir, _) = fixture();
         let sibling = TESTED.replace("T-PTMAKUC-REL-202310071804", "T-PTMDEUC-REL-202602250226");
-        let outputs = vec![format!("{sibling}[exit:test-token:0]\n")];
+        let outputs = vec![
+            format!("{sibling}[exit:test-token:0]\n"),
+            "/usr/share/dotnet.tizen/netcoreapp/6.0.0\n[exit:test-token:0]\n".into(),
+            execute_output(),
+        ];
+        run(&mut FakeTransport::new(outputs), &options(dir.path())).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_incompatible_build_before_staging() {
+        let (dir, _) = fixture();
+        let other = TESTED.replace(
+            "T-PTMAKUC-REL-202310071804",
+            "T-RSLMFWWC-0090-REL-202608271949",
+        );
+        let outputs = vec![format!("{other}[exit:test-token:0]\n")];
         let mut transport = FakeTransport::new(outputs);
         let error = run(&mut transport, &options(dir.path())).unwrap_err();
-        assert!(error.to_string().contains("targets T-PTMAKUC"), "{error}");
+        assert!(error.to_string().contains("incompatible"), "{error}");
         assert!(transport.pushed.is_empty());
     }
 
@@ -516,11 +519,7 @@ mod tests {
             .filter_map(|line| line.strip_prefix("digest_row="))
             .collect();
         assert_eq!(rows, crate::bundle::digest_rows(&manifest));
-        let digest = crate::bundle::sha256(
-            [manifest.target_build.as_str(), rows.join("\n").as_str()]
-                .join("\n")
-                .as_bytes(),
-        );
+        let digest = crate::bundle::sha256(rows.join("\n").as_bytes());
         assert_eq!(digest, manifest.bundle_sha256);
     }
 

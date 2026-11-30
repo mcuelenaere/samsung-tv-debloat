@@ -84,9 +84,8 @@ for unit in dropbear.service tv-authd.service tv-auth-popupd.service tv-blockd.s
     install -m 0644 "$SRC/$unit" "$BUNDLE/persistence/units/$unit"
 done
 
-# The target build is intentionally explicit; compatibility is checked on the TV.
-TARGET_BUILD=${TARGET_BUILD:?set TARGET_BUILD to the exact reviewed build}
-"$BUNDLER" setup --source "$BUNDLE" --target-build "$TARGET_BUILD" \
+# Build-agnostic: `tv setup` gates on the compatibility profile instead.
+"$BUNDLER" setup --source "$BUNDLE" \
     --order "$HERE/packages/package-order.txt" \
     --output "$BUNDLE/setup-manifest.json"
 
