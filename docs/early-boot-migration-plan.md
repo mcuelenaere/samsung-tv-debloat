@@ -7,9 +7,10 @@ Status: **Phases 1–5 done on the TV (2026-11-29). tv-living runs
 persistent mode through `rooting/payloads/early/deploy.sh`. Every boot
 disarms itself before its first mount, and the watchdog re-arms only after
 the AT-HUB marker. Two cold boots (power cycles) tripped a watchdog false
-alarm: stock systemd ran without the cover, and the watchdog rebooted a
-working boot (see "Cold boot false alarm" below). Fixed in the watchdog;
-pending: deploy the fix and repeat the power cycle.
+alarm: the real-systemd alias picked up the cover through mount
+propagation, so a late hook and the watchdog misread stock systemd (see
+"Cold boot false alarm" below). Fixed and verified on a warm boot; pending:
+one more power cycle.
 `deploy.sh disable` or the `/opt/tv-suite/early-disabled` stop file returns
 the TV to stock boots.**
 
@@ -565,10 +566,32 @@ Evidence from each failed boot:
   `epoll_wait` loop.
 
 Conclusion: on these boots stock systemd started without passing through the
-cover, and the watchdog rebooted a working (unmasked) boot. Two parts are
-still unexplained: how `exec` bypassed the cover, and why the inode check
-did not match stock systemd. On the TV, `stat` of `/proc/1/exe` under label
-`System` matches.
+cover, and the watchdog rebooted a working (unmasked) boot.
+
+Root cause, found with the new `armed` line on the next warm boot
+(`b5b33c5d…`): at arming time the real alias resolved to
+`45845:40322`, the wrapper's inode on `/opt`, not stock systemd
+(`45843:4704`).
+- `/` is a shared mount, so the alias bind under `/run` is its propagation
+  slave (`master:1`).
+- The cover mounted over `/usr/lib/systemd/systemd` therefore landed on the
+  alias as well. It came off again only when the wrapper's detach
+  propagated.
+- On a cold boot the hook runs after `init.wrapper` has already exec'd
+  systemd; on a warm boot the hook armed at 1.13 s and the wrapper started
+  at 1.13 s, so the margin is near zero.
+- The hook's late check then compared stock PID 1 with the covered alias
+  and logged `armed` instead of `late`, leaving the cover in place. The
+  watchdog compared against the same alias, saw no real PID 1, and
+  rebooted.
+
+Fix: the hook marks the alias `--make-private` before mounting the cover.
+The container now gives `/` shared propagation and `/run` its own tmpfs,
+as on the TV; without the fix its `late` case logs `armed`. On tv-living
+(`b40e0977…`) the `armed` line shows `real_id=45843:4704`, and the boot
+handed off with 49 masks, then `booted`, `rearmed`. A cold boot that loses
+the race is now expected to log `late` and boot stock without early masks
+(tv-blockd masks late), then re-arm.
 
 Changes:
 - **Watchdog:** at the 15 s deadline it reboots only if PID 1 is the same
