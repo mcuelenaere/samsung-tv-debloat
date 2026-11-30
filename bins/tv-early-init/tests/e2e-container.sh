@@ -3,6 +3,10 @@
 # its real TV paths, then mirrors init.wrapper (background keymap eval, short
 # delay, exec systemd). Never run on a host or TV.
 set -eu
+# The TV's propagation: / is shared and /run is its own tmpfs, so a bind
+# alias under /run is a slave of / and receives mounts made over its source.
+mount --make-rshared /
+mount -t tmpfs tmpfs /run
 bin=/src/target/early-init/host-test
 mkdir -p /opt/tv-suite/early /opt/tv-suite/etc /usr/lib/systemd /var/lib/xkb
 cp "$bin/tv-early-init" /src/rooting/payloads/early/xkb-handoff-once.sh /opt/tv-suite/early/
