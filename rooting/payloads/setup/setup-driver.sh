@@ -49,16 +49,25 @@ fail() {
 
 # tv-authd serves the root role only to uid 0 with System::Privileged, but
 # this driver runs under FDET as uid 0 with the label "User", so a TPK install
-# through tv-authd is rejected. Run tv-pkg as a transient unit of PID 1, which
-# gets System::Privileged. </dev/null: this script itself arrives on stdin.
+# through tv-authd is rejected. Run bundle ELFs as a transient unit of PID 1,
+# which gets System::Privileged. </dev/null: this script itself arrives on stdin.
+# Some firmware (Tizen 9) only executes unsigned ELFs from read-only mounts, so
+# $RUN is bound read-only into the unit. The bootstrap tv-pkg stays in $RUN:
+# /opt/tv-suite/bin/tv-pkg belongs to the tv-pkg package, which refuses to
+# replace a file it does not own or that changed under it.
 # Packages' undo commands run /run/opt/tv-suite/bin/<daemon>, the same private
 # bind of /opt/tv-suite/bin the daemon units use (UEP refuses ELFs in /opt);
 # the leading "-" skips it on a fresh TV where the directory is not there yet.
-tvpkg() {
+privileged() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
+        -p "BindReadOnlyPaths=$RUN" \
         -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
-        "$RUN/tv-pkg" "$@" </dev/null
+        "$@" </dev/null
+}
+
+tvpkg() {
+    privileged "$RUN/tv-pkg" "$@"
 }
 
 sha_file() {
@@ -294,7 +303,7 @@ while read -r id path _ <&3; do
         [ -x /opt/tv-auth/tv-authd ] || fail "tv-authd binary missing after install"
         cp /opt/tv-auth/tv-authd "$RUN/tv-authd"
         chmod 700 "$RUN/tv-authd"
-        "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
+        privileged "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
         systemctl try-restart tv-authd.service >/dev/null 2>&1 || true
     fi
 done 3<<EOF
