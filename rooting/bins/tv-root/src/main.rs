@@ -1,12 +1,19 @@
-//! `tv-root`: one-shot FDET root acquisition; reached as `tv root`.
+//! `tv-root`: one-shot root acquisition; reached as `tv root`.
 //!
 //! There is no interactive shell, agent, discovery or host SSH. Each command
-//! stages the managed payload, executes one root command and cleans up.
+//! stages a managed payload, executes one root command and cleans up.
+//!
+//! Two routes are available. `fdet` is the QN90B/PontusM physical-memory
+//! exploit. `archive` uses Samsung's signed-archive launcher and only needs
+//! capability-bearing Samsung binaries, so it covers TVs without an FDET
+//! device. `auto` keeps FDET on builds its profile accepts and falls back to
+//! the archive route elsewhere.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use tv_root::compatibility::QN90B;
+use tv_root::archive::{self, Selection};
+use tv_root::compatibility::{Route, QN90B};
 use tv_root::fdet::{self, PayloadSet, RootEvidence, Runtime};
 use tv_root::inject;
 use tv_root::transport::{SdbTransport, Transport};
@@ -17,21 +24,32 @@ usage: tv-root [options] <tv> --command <command>
        tv-root [options] <tv> --check
 
   --command <command>       one command to run as UID 0 (required to execute)
-  --check                   print the compatibility fingerprint only
-  --payload-dir <dir>       modern .NET 6 payload directory
-  --legacy-payload-dir <d>  optional .NET Core 3.1 payload directory
+  --check                   print the compatibility fingerprints only
+  --route <route>           auto, fdet or archive (default auto)
+  --payload-dir <dir>       modern .NET 6 FDET payload directory
+  --legacy-payload-dir <d>  optional .NET Core 3.1 FDET payload directory
+  --archive-payload-dir <d> modern .NET 6 archive payload directory
+  --archive-legacy-payload-dir <d>  optional .NET Core 3.1 archive payload directory
   --timeout <seconds>       overall command deadline (default 60)
   --verbose                 log SDB frame headers to stderr
 
-The payload directory must contain FdetProbe.dll and
-FdetProbe.runtimeconfig.json. TV_FDET_PAYLOAD supplies the default path.";
+The FDET payload directory must contain FdetProbe.dll and
+FdetProbe.runtimeconfig.json. TV_FDET_PAYLOAD supplies the default path.
+
+The archive payload directory must contain TvArchiveRoot.dll; its runtime
+configuration is generated per target. TV_ARCHIVE_PAYLOAD supplies the default
+path. The archive route also needs OpenSSL on the host to generate and sign a
+fresh verification key.";
 
 struct Args {
     target: String,
     command: Option<String>,
     check: bool,
+    route: Route,
     payload: PathBuf,
     legacy: Option<PathBuf>,
+    archive_payload: PathBuf,
+    archive_legacy: Option<PathBuf>,
     timeout: Duration,
     options: Options,
 }
@@ -62,15 +80,44 @@ fn run() -> Result<u8, String> {
         return Err("preflight callback connected but returned no output".into());
     }
     let assessment = QN90B.assess(&body);
-    assessment
-        .require_compatible()
-        .map_err(|error| error.to_string())?;
     if args.check {
-        println!("{}", assessment.render());
+        check(&args, &mut transport, &assessment)?;
         return Ok(0);
     }
 
-    let runtime = select_runtime(&mut transport)?;
+    match archive::select(&mut transport, args.route, &assessment)
+        .map_err(|error| error.to_string())?
+    {
+        Selection::Fdet => run_fdet(&args, &mut transport),
+        Selection::Archive(preflight) => run_archive(&args, &mut transport, &preflight),
+    }
+}
+
+fn check(
+    args: &Args,
+    transport: &mut SdbTransport,
+    assessment: &tv_root::compatibility::Assessment,
+) -> Result<(), String> {
+    println!("{}", assessment.render());
+    match archive::preflight(transport) {
+        Ok(preflight) => {
+            println!("{}", preflight.assessment.render());
+            match preflight.require_ready() {
+                Ok(()) => println!("archive capabilities: ready"),
+                Err(error) => println!("archive capabilities: {error}"),
+            }
+            println!("{}", preflight.capabilities.trim());
+        }
+        Err(error) => return Err(format!("archive preflight: {error}")),
+    }
+    if args.route != Route::Auto {
+        println!("requested route={}", args.route.as_str());
+    }
+    Ok(())
+}
+
+fn run_fdet(args: &Args, transport: &mut SdbTransport) -> Result<u8, String> {
+    let runtime = select_runtime(transport)?;
     let payloads = PayloadSet::new(&args.payload, args.legacy.clone());
     let (dll, config) = payloads.files(runtime).map_err(|error| error.to_string())?;
     let remote = format!(
@@ -117,6 +164,25 @@ fn run() -> Result<u8, String> {
     Ok(0)
 }
 
+fn run_archive(
+    args: &Args,
+    transport: &mut SdbTransport,
+    preflight: &archive::Preflight,
+) -> Result<u8, String> {
+    let runtime = select_runtime(transport)?;
+    let payloads = PayloadSet::new(&args.archive_payload, args.archive_legacy.clone());
+    let command = args.command.as_deref().unwrap_or("id");
+    let body = archive::execute_once(transport, &payloads, runtime, command, args.timeout)
+        .map_err(|error| error.to_string())?;
+    // The route bind-mounts two system files inside a private namespace; prove
+    // that nothing on the TV itself changed.
+    preflight
+        .verify_system_files(transport)
+        .map_err(|error| error.to_string())?;
+    println!("{body}");
+    Ok(0)
+}
+
 fn select_runtime(transport: &mut SdbTransport) -> Result<Runtime, String> {
     let capture = transport
         .capture(fdet::ACTIVE_RUNTIME_PROBE, Duration::from_secs(15))
@@ -131,6 +197,7 @@ fn parse() -> Result<Args, String> {
     let mut target = None;
     let mut command = None;
     let mut check = false;
+    let mut route = Route::Auto;
     let mut payload = std::env::var_os("TV_FDET_PAYLOAD")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("rooting/payloads/fdet/out/modern"));
@@ -138,6 +205,15 @@ fn parse() -> Result<Args, String> {
         .map(PathBuf::from)
         .or_else(|| {
             let path = PathBuf::from("rooting/payloads/fdet/out/legacy");
+            path.is_dir().then_some(path)
+        });
+    let mut archive_payload = std::env::var_os("TV_ARCHIVE_PAYLOAD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("rooting/payloads/archive/out/modern"));
+    let mut archive_legacy = std::env::var_os("TV_ARCHIVE_LEGACY_PAYLOAD")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let path = PathBuf::from("rooting/payloads/archive/out/legacy");
             path.is_dir().then_some(path)
         });
     let mut timeout = Duration::from_secs(60);
@@ -152,12 +228,27 @@ fn parse() -> Result<Args, String> {
                 command = Some(args.next().ok_or("--command needs a value")?);
             }
             "--check" => check = true,
+            "--route" => {
+                let value = args.next().ok_or("--route needs a value")?;
+                route = Route::parse(&value)
+                    .ok_or_else(|| format!("--route must be auto, fdet or archive, not {value}"))?;
+            }
             "--payload-dir" => {
                 payload = PathBuf::from(args.next().ok_or("--payload-dir needs a value")?);
             }
             "--legacy-payload-dir" => {
                 legacy = Some(PathBuf::from(
                     args.next().ok_or("--legacy-payload-dir needs a value")?,
+                ));
+            }
+            "--archive-payload-dir" => {
+                archive_payload =
+                    PathBuf::from(args.next().ok_or("--archive-payload-dir needs a value")?);
+            }
+            "--archive-legacy-payload-dir" => {
+                archive_legacy = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--archive-legacy-payload-dir needs a value")?,
                 ));
             }
             "--timeout" => {
@@ -189,8 +280,11 @@ fn parse() -> Result<Args, String> {
         target,
         command,
         check,
+        route,
         payload,
         legacy,
+        archive_payload,
+        archive_legacy,
         timeout,
         options,
     })

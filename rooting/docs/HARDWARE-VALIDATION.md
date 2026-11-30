@@ -15,6 +15,46 @@ agent or the host test suite.
 - Confirm staged files are removed after success and after an ordinary error.
 - Verify a concurrent `tv root` / `tv setup` attempt reports `busy`.
 
+## Archive root route
+
+Target evidence: on 2026-11-30 an LS32FM702 (`T-RSLMFWWC-0090-REL-202608271949`,
+Tizen 9.0, armv7l, kernel 5.4.261, no `/dev/sdp_pqe_fdet`, but a world-writable
+`/dev/sdp_mem`) was rooted with upstream v0.0.13 `archive-root probe`:
+authenticated UID/EUID/GID/EGID 0, `CapEff 0000003fffffffff`, runtime 6.0
+detected, system files unchanged, staging cleaned. Its prerequisites match this
+route's probes: `/usr/bin/dotnet cap_setgid,cap_sys_admin=ei` and
+`/usr/sbin/sdbd-tarlauncher cap_setgid,cap_setuid=eip`, and `tar --to-command`
+is available.
+
+The port in `crates/tv-root/src/archive.rs` is covered by host tests: key and
+archive generation, signature verification, staging and cleanup ordering,
+identity and exit-status parsing, and a complete `tv setup` run against a fake
+transport.
+
+This implementation was also validated **on that TV** on 2026-11-30:
+`archive::prepare` generated the key, archive and signature on the host, the
+files were staged exactly as `archive::stage` does, `TvArchiveRoot.dll` was
+launched with `Prepared::invocation`, and the callback returned
+`uid_after=0`, `euid_after=0`, `gid_after=0`, `egid_after=0`, `exec_begin`,
+`uid=0(owner) gid=0(root)`, `archive-command-exit=0` and launcher exit 0. The
+staging directory and both `on-demand` files were confirmed absent afterwards.
+The payload was separately validated through upstream's own driver
+(`archive-root probe --payload-directory`), again with authenticated UID 0 and
+unchanged system files. The build is therefore listed as tested in
+`compatibility::ARCHIVE`.
+
+Still open:
+
+- `tv root` and `tv setup` themselves have not been run against this TV from
+  the repository's own binaries: the development Mac refuses outbound LAN
+  connections from third-party processes (`EHOSTUNREACH`), so the run above was
+  driven through a permitted interpreter using this implementation's artifacts.
+  Repeat both commands from a host that can reach the TV.
+- `tv setup --route archive` still needs a bundle built for this exact build
+  and a full suite install, including a cold boot.
+- A failing command's own status and the launcher log path were only exercised
+  by host tests.
+
 ## One-shot setup and packages
 
 - Build the static ARM `tv-pkg` (separate implementation) and every suite

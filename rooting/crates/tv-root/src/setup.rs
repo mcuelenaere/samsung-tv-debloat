@@ -5,10 +5,11 @@
 //! driver through one-shot FDET root. The driver owns suite ordering and calls
 //! `tv-pkg`; there is no host SSH session or persistent root process.
 
+use crate::archive::{self, Prepared, Selection};
 use crate::bundle::{Bundle, TargetLock};
-use crate::compatibility::{Assessment, QN90B};
+use crate::compatibility::{Assessment, Route, QN90B};
 use crate::error::{Error, Result};
-use crate::fdet::{self, RootEvidence, Runtime};
+use crate::fdet::{self, PayloadSet, RootEvidence, Runtime};
 use crate::inject;
 use crate::transport::Transport;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,12 @@ pub struct SetupOptions {
     /// With `uninstall`: Samsung's original hook, for a TV set up before
     /// setup kept its own copy.
     pub original_hook: Option<PathBuf>,
+    /// Which root route to use. `auto` keeps FDET wherever its profile accepts
+    /// the build and falls back to the archive route otherwise.
+    pub route: Route,
+    /// Managed archive payload directories; only read by the archive route.
+    pub archive_payload: PathBuf,
+    pub archive_legacy: Option<PathBuf>,
 }
 
 impl SetupOptions {
@@ -46,6 +53,9 @@ impl SetupOptions {
             uninstall: false,
             purge: false,
             original_hook: None,
+            route: Route::Auto,
+            archive_payload: PathBuf::from("rooting/payloads/archive/out/modern"),
+            archive_legacy: None,
         }
     }
 }
@@ -55,6 +65,7 @@ pub struct SetupOutcome {
     pub assessment: Assessment,
     pub bundle_sha256: String,
     pub runtime: Runtime,
+    pub route: Route,
     pub output: String,
     pub packages: Vec<String>,
 }
@@ -75,13 +86,36 @@ pub fn run<T: Transport>(transport: &mut T, options: &SetupOptions) -> Result<Se
 
     // The bundle is build-agnostic: the profile gate decides which TVs it fits.
     let assessment = preflight(transport)?;
-    assessment.require_compatible()?;
+    // Selecting the archive route also runs its own prerequisite probes; FDET
+    // remains the default on builds its profile accepts.
+    let selection = archive::select(transport, options.route, &assessment)?;
+    let (route, assessment, archive_preflight) = match selection {
+        Selection::Fdet => (Route::Fdet, assessment, None),
+        Selection::Archive(preflight) => (
+            Route::Archive,
+            preflight.assessment.clone(),
+            Some(preflight),
+        ),
+    };
 
     let runtime = runtime(transport)?;
     let token = inject::random_hex(8)?;
-    let staging = format!("/home/owner/share/tmp/sdk_tools/tv-setup-{token}");
     let run_dir = format!("/run/tv-setup-{token}");
+    // The archive launcher dictates its own staging directory name, so it is
+    // allocated before the plan and the driver command refer to it.
+    let prepared = match &archive_preflight {
+        Some(_) => Some(Prepared::create()?),
+        None => None,
+    };
+    let staging = match &prepared {
+        Some(prepared) => prepared.staging().to_owned(),
+        None => format!("/home/owner/share/tmp/sdk_tools/tv-setup-{token}"),
+    };
     let plan = plan(&bundle, runtime, key.is_some(), &staging, &run_dir);
+    let command = driver_command(&staging, &run_dir, options);
+    if let Some(prepared) = &prepared {
+        prepared.seal(runtime, &command)?;
+    }
 
     transport.inject(&format!("/bin/mkdir -p {}", inject::shell_quote(&staging)))?;
     let result = stage_and_execute(
@@ -92,14 +126,26 @@ pub fn run<T: Transport>(transport: &mut T, options: &SetupOptions) -> Result<Se
         original_hook.as_deref(),
         &staging,
         &plan,
-        &run_dir,
+        &command,
+        prepared.as_ref(),
         options,
     );
-    let _ = transport.inject(&format!("/bin/rm -rf -- {}", inject::shell_quote(&staging)));
-    result.map(|output| SetupOutcome {
+    let cleanup = match &prepared {
+        Some(prepared) => archive::cleanup(transport, prepared),
+        None => transport.inject(&format!("/bin/rm -rf -- {}", inject::shell_quote(&staging))),
+    };
+    if let Some(preflight) = &archive_preflight {
+        // The route only bind-mounts system files inside a private namespace;
+        // verify that on the TV itself nothing changed.
+        preflight.verify_system_files(transport)?;
+    }
+    let output = result?;
+    cleanup?;
+    Ok(SetupOutcome {
         assessment,
         bundle_sha256: bundle.manifest.bundle_sha256.clone(),
         runtime,
+        route,
         output,
         packages: bundle
             .manifest
@@ -136,7 +182,8 @@ fn stage_and_execute<T: Transport>(
     original_hook: Option<&[u8]>,
     staging: &str,
     plan: &str,
-    run_dir: &str,
+    command: &str,
+    prepared: Option<&Prepared>,
     options: &SetupOptions,
 ) -> Result<String> {
     let (dll, config) = bundle.variant(runtime);
@@ -195,30 +242,32 @@ fn stage_and_execute<T: Transport>(
     let _ = std::fs::remove_file(plan_path);
     pushed?;
 
-    let mut command = format!(
-        "cat {}/setup-driver.sh | /bin/sh -s -- --root {} --run {} --plan {}/setup-plan",
-        inject::shell_quote(staging),
-        inject::shell_quote(staging),
-        inject::shell_quote(run_dir),
-        inject::shell_quote(staging)
-    );
-    if options.uninstall {
-        command.push_str(" --uninstall");
-    }
-    if options.purge {
-        command.push_str(" --purge");
+    if let Some(prepared) = prepared {
+        let payloads = PayloadSet::new(&options.archive_payload, options.archive_legacy.clone());
+        let dll = archive::payload_dll(&payloads, runtime)?;
+        archive::stage(transport, prepared, &dll)?;
     }
     let marker = if options.uninstall {
         "uninstall-status=ok"
     } else {
         "setup-status=ok"
     };
-    let invocation = fdet::invocation(&format!("{staging}/FdetProbe.dll"), &command)?;
+    let invocation = match prepared {
+        Some(prepared) => prepared.invocation(),
+        None => fdet::invocation(&format!("{staging}/FdetProbe.dll"), command)?,
+    };
     let mut last_error = None;
     for attempt in 0..3 {
         let capture = transport.capture(&invocation, options.timeout)?;
         let (body, status) = inject::validate_exit(&capture, &capture.marker_token)?;
-        if let Err(error) = RootEvidence::validate(&body) {
+        // Both routes must prove the same root identity; the archive route also
+        // reports the command's own exit status, because the launcher's status
+        // does not necessarily propagate it.
+        let evidence = match prepared {
+            Some(_) => archive::validate_body(&body).map(|_| ()),
+            None => RootEvidence::validate(&body).map(|_| ()),
+        };
+        if let Err(error) = evidence {
             last_error = Some(error);
             if attempt < 2 {
                 std::thread::sleep(Duration::from_millis(400));
@@ -241,6 +290,24 @@ fn stage_and_execute<T: Transport>(
         return Ok(body);
     }
     Err(last_error.unwrap_or_else(|| Error::protocol("setup did not run")))
+}
+
+/// The thin on-TV driver invocation, shared by both root routes.
+pub fn driver_command(staging: &str, run_dir: &str, options: &SetupOptions) -> String {
+    let mut command = format!(
+        "cat {}/setup-driver.sh | /bin/sh -s -- --root {} --run {} --plan {}/setup-plan",
+        inject::shell_quote(staging),
+        inject::shell_quote(staging),
+        inject::shell_quote(run_dir),
+        inject::shell_quote(staging)
+    );
+    if options.uninstall {
+        command.push_str(" --uninstall");
+    }
+    if options.purge {
+        command.push_str(" --purge");
+    }
+    command
 }
 
 /// The driver's last lines, which carry its `setup-driver: ...` failure.
@@ -436,10 +503,21 @@ mod tests {
             "T-PTMAKUC-REL-202310071804",
             "T-RSLMFWWC-0090-REL-202608271949",
         );
-        let outputs = vec![format!("{other}[exit:test-token:0]\n")];
+        // FDET refuses this build, and the archive fallback must refuse too
+        // before anything is staged: its prerequisite markers are absent.
+        let archive_probe = other.replace("SAMSUNG_TV_ROOT_CAPABILITY_DOTNET=ready", "");
+        let outputs = vec![
+            format!("{other}[exit:test-token:0]\n"),
+            format!("{archive_probe}[exit:test-token:0]\n"),
+            "/usr/bin/dotnet cap_setgid,cap_sys_admin=ei\n[exit:test-token:0]\n".to_owned(),
+            "aaa  /etc/passwd\n[exit:test-token:0]\n".to_owned(),
+        ];
         let mut transport = FakeTransport::new(outputs);
         let error = run(&mut transport, &options(dir.path())).unwrap_err();
-        assert!(error.to_string().contains("incompatible"), "{error}");
+        assert!(
+            error.to_string().contains("no usable root route"),
+            "{error}"
+        );
         assert!(transport.pushed.is_empty());
     }
 
@@ -536,5 +614,87 @@ mod tests {
         )
         .unwrap();
         assert!(read_key(&key).is_ok());
+    }
+
+    #[test]
+    fn archive_route_runs_the_same_driver_and_cleans_up() {
+        if std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let (dir, _) = fixture();
+        let payload_dir = dir.path().join("archive-payload");
+        fs::create_dir(&payload_dir).unwrap();
+        fs::write(payload_dir.join(archive::PAYLOAD_DLL), b"payload").unwrap();
+
+        // The archive probe answers the same fingerprint fields plus its own
+        // prerequisite markers; the build still has to match the bundle.
+        let archive_probe = "\
+uid=901(sdk) gid=901(sdk) groups=901(sdk)
+SAMSUNG_TV_ROOT_KERNEL=5.4.261
+SAMSUNG_TV_ROOT_ARCHITECTURE=armv7l
+Tizen9/TV 9.0.0 (arm)
+BUILD_ID=T-PTMAKUC-REL-202310071804
+SAMSUNG_TV_ROOT_CAPABILITY_DOTNET=ready
+SAMSUNG_TV_ROOT_CAPABILITY_ARCHIVE_LAUNCHER=ready
+SAMSUNG_TV_ROOT_CAPABILITY_TAR_TO_COMMAND=ready
+";
+        let hashes = "aaa  /etc/passwd\nbbb  /usr/share/sdbd/public.pem";
+        let absent = "absent\n[exit:test-token:0]\n".to_owned();
+        // The first (FDET) preflight is incompatible with this build, so `auto`
+        // has to fall back to the archive route rather than being told to use it.
+        let fdet_incompatible = TESTED.replace(
+            "T-PTMAKUC-REL-202310071804",
+            "T-RSLMFWWC-0090-REL-202608271949",
+        );
+        let outputs = vec![
+            format!("{fdet_incompatible}[exit:test-token:0]\n"),
+            format!("{archive_probe}[exit:test-token:0]\n"),
+            "/usr/bin/dotnet cap_setgid,cap_sys_admin=ei\n\
+             /usr/sbin/sdbd-tarlauncher cap_setgid,cap_setuid=eip\n[exit:test-token:0]\n"
+                .to_owned(),
+            format!("{hashes}\n[exit:test-token:0]\n"),
+            "/usr/share/dotnet.tizen/netcoreapp/6.0.0\n[exit:test-token:0]\n".into(),
+            "uid_after=0\neuid_after=0\ngid_after=0\negid_after=0\nexec_begin\n\
+             setup-status=ok\narchive-command-exit=0\n[exit:test-token:0]\n"
+                .to_owned(),
+            absent.clone(),
+            absent.clone(),
+            absent.clone(),
+            format!("{hashes}\n[exit:test-token:0]\n"),
+        ];
+        let mut transport = FakeTransport::new(outputs);
+        let mut options = options(dir.path());
+        options.route = Route::Auto;
+        options.archive_payload = payload_dir;
+        let outcome = run(&mut transport, &options).unwrap();
+
+        assert_eq!(outcome.route, Route::Archive);
+        assert_eq!(outcome.assessment.profile, "archive");
+        assert!(outcome.output.contains("setup-status=ok"));
+        let remotes: Vec<&str> = transport
+            .pushed
+            .iter()
+            .map(|(_, remote)| remote.as_str())
+            .collect();
+        assert!(remotes
+            .iter()
+            .any(|path| path.ends_with("/TvArchiveRoot.dll")));
+        assert!(remotes
+            .iter()
+            .any(|path| path.contains("/on-demand/") && path.ends_with(".tar.gz")));
+        // The bundle contents, driver and plan are unchanged by the route.
+        assert!(remotes
+            .iter()
+            .any(|path| path.ends_with("/setup-driver.sh")));
+        assert!(remotes.iter().any(|path| path.ends_with("/setup-plan")));
+        assert!(transport
+            .captured
+            .iter()
+            .any(|command| command.contains(archive::PAYLOAD_DLL)));
+        assert!(transport.captures.is_empty(), "every probe was expected");
     }
 }

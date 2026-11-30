@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+use tv_root::compatibility::Route;
 use tv_root::setup::{self, SetupOptions};
 use tv_root::transport::SdbTransport;
 use tv_sdb::Options;
@@ -18,10 +19,14 @@ usage: tv-setup [options] <tv>
                        host key, root grants and the on-TV signing CA
   --original-hook <f>  with --uninstall: Samsung's original parseinfo.sh, for
                        a TV whose setup did not keep its own copy
+  --route <route>      auto, fdet or archive (default auto)
+  --archive-payload-dir <d>         modern .NET 6 archive payload directory
+  --archive-legacy-payload-dir <d>  optional .NET Core 3.1 archive payload directory
   --timeout <seconds>  overall driver deadline (default 180)
   --verbose            log SDB frame headers to stderr
 
-The host never opens SSH and never keeps a root process alive.";
+The host never opens SSH and never keeps a root process alive. The archive route
+also needs OpenSSL on the host and the TvArchiveRoot.dll payload build.";
 
 fn main() -> ExitCode {
     match run() {
@@ -42,6 +47,9 @@ fn run() -> Result<(), String> {
     options.uninstall = args.uninstall;
     options.purge = args.purge;
     options.original_hook = args.original_hook;
+    options.route = args.route;
+    options.archive_payload = args.archive_payload;
+    options.archive_legacy = args.archive_legacy;
     let outcome = setup::run(&mut transport, &options).map_err(|error| error.to_string())?;
     if args.uninstall {
         for line in outcome.output.lines() {
@@ -59,6 +67,7 @@ fn run() -> Result<(), String> {
     println!("{}", outcome.assessment.render());
     println!("bundle_sha256={}", outcome.bundle_sha256);
     println!("runtime={}", outcome.runtime.as_str());
+    println!("route={}", outcome.route.as_str());
     for package in &outcome.packages {
         println!("component={package}");
     }
@@ -76,6 +85,9 @@ struct Args {
     uninstall: bool,
     purge: bool,
     original_hook: Option<PathBuf>,
+    route: Route,
+    archive_payload: PathBuf,
+    archive_legacy: Option<PathBuf>,
     timeout: Duration,
     options: Options,
 }
@@ -90,6 +102,16 @@ fn parse() -> Result<Args, String> {
     let mut uninstall = false;
     let mut purge = false;
     let mut original_hook = None;
+    let mut route = Route::Auto;
+    let mut archive_payload = std::env::var_os("TV_ARCHIVE_PAYLOAD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("rooting/payloads/archive/out/modern"));
+    let mut archive_legacy = std::env::var_os("TV_ARCHIVE_LEGACY_PAYLOAD")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let path = PathBuf::from("rooting/payloads/archive/out/legacy");
+            path.is_dir().then_some(path)
+        });
     let mut timeout = Duration::from_secs(180);
     let mut options = Options::default();
     while let Some(arg) = args.next() {
@@ -106,6 +128,21 @@ fn parse() -> Result<Args, String> {
                 original_hook = Some(PathBuf::from(
                     args.next().ok_or("--original-hook needs a value")?,
                 ))
+            }
+            "--route" => {
+                let value = args.next().ok_or("--route needs a value")?;
+                route = Route::parse(&value)
+                    .ok_or_else(|| format!("--route must be auto, fdet or archive, not {value}"))?;
+            }
+            "--archive-payload-dir" => {
+                archive_payload =
+                    PathBuf::from(args.next().ok_or("--archive-payload-dir needs a value")?);
+            }
+            "--archive-legacy-payload-dir" => {
+                archive_legacy = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--archive-legacy-payload-dir needs a value")?,
+                ));
             }
             "--timeout" => {
                 let seconds = args
@@ -138,6 +175,9 @@ fn parse() -> Result<Args, String> {
         uninstall,
         purge,
         original_hook,
+        route,
+        archive_payload,
+        archive_legacy,
         timeout,
         options,
     })
