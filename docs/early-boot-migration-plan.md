@@ -6,7 +6,10 @@ Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-
 Status: **Phases 1–5 done on the TV (2026-11-29). tv-living runs
 persistent mode through `rooting/payloads/early/deploy.sh`. Every boot
 disarms itself before its first mount, and the watchdog re-arms only after
-the AT-HUB marker. Pending: one cold boot without a PC (power cycle).
+the AT-HUB marker. Two cold boots (power cycles) tripped a watchdog false
+alarm: stock systemd ran without the cover, and the watchdog rebooted a
+working boot (see "Cold boot false alarm" below). Fixed in the watchdog;
+pending: deploy the fix and repeat the power cycle.
 `deploy.sh disable` or the `/opt/tv-suite/early-disabled` stop file returns
 the TV to stock boots.**
 
@@ -54,6 +57,8 @@ a UEP-exempt `/run` alias. The watchdog:
 - shares no process, systemd, D-Bus, network, SSH, or UI dependency with the
   wrapper;
 - waits for a short wrapper-handoff deadline and a longer known-good boot
+  deadline. The short deadline reboots only when PID 1 is provably the
+  wrapper (same inode as the watchdog binary); any other PID 1 gets the boot
   deadline;
 - records timeout evidence on persistent storage where possible;
 - invokes the kernel reboot syscall directly on timeout;
@@ -507,7 +512,7 @@ Persistent mode keeps the recovery contract:
 - renames last, so an interrupted install leaves the previous files whole;
 - only arms from an explicit `arm`/`persist`.
 
-Container tests (13 cases) add:
+Container tests (13 cases; 14 with the cold-boot `bypass` case) add:
 - persistent re-arm after a good boot;
 - no re-arm after a watchdog reboot (the cache is a volume, so it is checked
   after the container is killed);
@@ -535,6 +540,54 @@ Not re-tested in Phase 5:
 - **Global undo:** not run live. Its early-boot effect is covered by
   tv-blockd's unit test: with every option off, the policy has no masks and
   no `hosts`.
+
+### Cold boot false alarm (2026-11-30)
+
+Two power cycles (unplugged for 30 s) each produced a failed armed boot,
+`ea0765e7…` and `0c487985…`. The recovery contract held both times without a
+PC: the watchdog rebooted, and the next boot was stock, so Home came up. In
+the second cycle an armed boot (`a719fd01…`) also handed off and re-armed
+normally about 7 minutes before the failed one.
+
+Evidence from each failed boot:
+- The hook logged `armed`, so the cover was mounted and PID 1 was not yet
+  real systemd.
+- The wrapper left no evidence at all: no `/opt` line and no tmpfs step trace
+  (`diag trace <No such file>`). It never ran.
+- At 15 s, `/proc/1/exe` read `/usr/lib/systemd/systemd` but did not match
+  the real alias's inode, so the watchdog logged `RebootHandoffTimeout`.
+- `diag syscall` showed PID 1 asleep with user `pc=0xb6042d40`. The wrapper is
+  a static non-PIE binary with code at `0x28198`–`0x754ce`, so that `pc` is
+  not the wrapper. The same read on a stock boot gives `pc=0xb612fd40` in
+  `libc-2.30.so` (base `0xb605c000`), offset `0xd3d40`, with the same
+  arguments (fd 8, timeout -1). The failed boot's `pc` sits at that same
+  offset from a page-aligned base. PID 1 was stock systemd idle in its
+  `epoll_wait` loop.
+
+Conclusion: on these boots stock systemd started without passing through the
+cover, and the watchdog rebooted a working (unmasked) boot. Two parts are
+still unexplained: how `exec` bypassed the cover, and why the inode check
+did not match stock systemd. On the TV, `stat` of `/proc/1/exe` under label
+`System` matches.
+
+Changes:
+- **Watchdog:** at the 15 s deadline it reboots only if PID 1 is the same
+  inode as itself, the wrapper. Otherwise it logs `handoff_bypassed`,
+  lazily detaches the cover (so a later `daemon-reexec` cannot reach the
+  wrapper with no watchdog running), and applies the 180 s boot deadline.
+  A good bypassed boot re-arms as usual.
+- **Watchdog evidence:** at the deadline it also logs `pid1 exe= real=
+  wrapper=` (`dev:ino`, or the `stat` error), PID 1's `Name`, `PPid`,
+  `CapEff` and label, and its own.
+- **Hook:** it logs uptime instead of the still-unset wall clock. Its `armed`
+  line now records PID 1's exe path and `dev:ino` next to the real alias's.
+  The restored cache is kept at the stock mode 644 (it was 600, copied from
+  `cache_version.orig`); `deploy.sh` cache writes do the same.
+- **Tests:** the container `hang` cases now block the wrapper itself as
+  PID 1 (the policy is a FIFO; `diag stack` shows `fifo_open`). A new
+  `bypass` case runs a PID 1 that never execs the cover on a boot that
+  completes: no reboot, cover detached, re-armed. A unit test covers both
+  the bypass and its boot deadline.
 
 ## Explicitly out of scope
 

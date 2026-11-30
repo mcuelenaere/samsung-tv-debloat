@@ -125,7 +125,7 @@ e2e stop
 test ! -e "$out/early-hook.log" && test ! -s "$out/mounts"
 armed                                                     # untouched
 
-# Wrapper never execs real init: the watchdog must reboot via the kernel.
+# Wrapper hangs as PID 1: the watchdog must reboot via the kernel.
 # reboot(2) in a non-initial PID namespace only kills that namespace's init.
 e2e hang --cap-add SYS_BOOT
 grep -q RebootHandoffTimeout "$out/early-watchdog.log"
@@ -148,6 +148,14 @@ e2e persistent-hang --cap-add SYS_BOOT
 grep -q RebootHandoffTimeout "$out/early-watchdog.log"
 ! grep -q rearmed "$out/early-watchdog.log"
 disarmed                                                  # next boot is stock
+
+# PID 1 never becomes the wrapper (the cold-boot false alarm): no reboot.
+e2e bypass --cap-add SYS_BOOT
+grep -q 'handoff_bypassed cover_detached' "$out/early-watchdog.log"
+grep -q 'pid1 exe=' "$out/early-watchdog.log"
+! grep -q Reboot "$out/early-watchdog.log"
+grep -q rearmed "$out/early-watchdog.log"
+armed
 
 # A missing binary never covers systemd: stock boot, still disarmed.
 e2e missing-binary

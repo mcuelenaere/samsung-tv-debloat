@@ -23,9 +23,13 @@ case $CASE in
     late) hook_delay=1.5 ;;
     disarm-fail) rm /opt/tv-suite/early/cache_version.orig ;;
     stop) touch /opt/tv-suite/early-disabled ;;
-    hang) no_exec=1 ;;
+    # The wrapper itself blocks as PID 1 (reading a policy that never ends).
+    hang) mkfifo /opt/tv-suite/etc/early-policy ;;
     persistent) touch /opt/tv-suite/early/persistent ;;
-    persistent-hang) touch /opt/tv-suite/early/persistent; no_exec=1 ;;
+    persistent-hang) touch /opt/tv-suite/early/persistent; mkfifo /opt/tv-suite/etc/early-policy ;;
+    # Stock init that never passes through the cover, on a boot that completes:
+    # not a hang, so no reboot, and a good boot re-arms.
+    bypass) touch /opt/tv-suite/early/persistent /run/booted; no_exec=1 ;;
     missing-binary) rm /opt/tv-suite/early/tv-early-init ;;
     bad-policy) echo 'mask ../escape.service' > /opt/tv-suite/etc/early-policy ;;
 esac
@@ -54,6 +58,6 @@ export COLLECT='
     echo "keymap=$_current_keymap_version" >> /opt/tv-suite/var/keymap.out
 ) &
 sleep 0.5
-[ -n "$no_exec" ] && exec sleep 60
+[ -n "$no_exec" ] && exec sleep 20
 # init.wrapper passes no args; daemon-reexec does. Prove they are forwarded.
 exec /usr/lib/systemd/systemd --system --deserialize 7
