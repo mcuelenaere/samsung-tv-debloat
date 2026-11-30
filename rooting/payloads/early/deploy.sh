@@ -51,7 +51,7 @@ cache_state() {
 }
 # Same order as the hook: copy beside, rename over, verify.
 write_cache() {
-    cp "$1" "$CACHE.tv-early" && mv -f "$CACHE.tv-early" "$CACHE" &&
+    cp "$1" "$CACHE.tv-early" && chmod 644 "$CACHE.tv-early" && mv -f "$CACHE.tv-early" "$CACHE" &&
         [ "$(cat "$CACHE")" = "$(cat "$1")" ] && sync || die "cache write failed"
 }
 installed() {

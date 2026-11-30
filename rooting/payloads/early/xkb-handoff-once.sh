@@ -17,8 +17,10 @@ _tve_handoff() {
         [ "$(/usr/bin/stat -c %s "/opt/tv-suite/var/$_tve_i" 2>/dev/null || echo 0)" -gt 65536 ] &&
             /usr/bin/mv -f "/opt/tv-suite/var/$_tve_i" "/opt/tv-suite/var/$_tve_i.1"
     done
+    # Uptime, not date: the wall clock is still unset this early.
     _tve_log() {
-        /usr/bin/printf '%s %s\n' "$(/usr/bin/date +%s)" "$*" >> /opt/tv-suite/var/early-hook.log
+        read -r _tve_up _ < /proc/uptime
+        /usr/bin/printf '%s %s\n' "$_tve_up" "$*" >> /opt/tv-suite/var/early-hook.log
     }
     _tve_log "hook pid=$$ label=$(/usr/bin/cat /proc/self/attr/current 2>/dev/null)" \
         "pid1_label=$(/usr/bin/cat /proc/1/attr/current 2>/dev/null)" \
@@ -26,6 +28,7 @@ _tve_handoff() {
 
     # 1. One-shot disarm, verified, before any mount.
     /usr/bin/cp "$_tve_e/cache_version.orig" "$_tve_v.tv-early" &&
+        /usr/bin/chmod 644 "$_tve_v.tv-early" &&
         /usr/bin/mv -f "$_tve_v.tv-early" "$_tve_v" &&
         [ "$(/usr/bin/cat "$_tve_v")" = "$(/usr/bin/cat "$_tve_e/cache_version.orig")" ] &&
         /usr/bin/sync || { _tve_log disarm_failed; return 0; }
@@ -61,10 +64,12 @@ _tve_handoff() {
         /usr/bin/umount -l "$_tve_sd"
         _tve_log late
     else
-        _tve_log armed
+        _tve_log armed "pid1_exe=$(/usr/bin/readlink /proc/1/exe 2>&1)" \
+            "pid1_id=$(/usr/bin/stat -L -c %d:%i /proc/1/exe 2>&1)" \
+            "real_id=$(/usr/bin/stat -L -c %d:%i "$_tve_real" 2>&1)"
     fi
 }
 _tve_handoff
 unset -f _tve_handoff _tve_log
-unset _tve_e _tve_v _tve_real _tve_wd _tve_sd _tve_i
+unset _tve_e _tve_v _tve_real _tve_wd _tve_sd _tve_i _tve_up
 true

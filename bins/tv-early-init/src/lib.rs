@@ -415,6 +415,12 @@ pub struct WatchdogConfig {
     pub pid: u32,
     /// Test-only PID-exe substitute; production always reads `/proc/<pid>/exe`.
     pub exe_override: Option<PathBuf>,
+    /// The wrapper binary. The watchdog is the same file, so production uses
+    /// `/proc/self/exe`; only a PID 1 positively matching it counts as hung.
+    pub wrapper: PathBuf,
+    /// Detached when PID 1 bypassed it, so no later exec finds the wrapper
+    /// without a watchdog running.
+    pub cover: PathBuf,
     pub handoff_timeout: Duration,
     pub boot_timeout: Duration,
     pub poll_interval: Duration,
@@ -434,6 +440,8 @@ impl Default for WatchdogConfig {
             trace: TRACE.into(),
             pid: 1,
             exe_override: None,
+            wrapper: "/proc/self/exe".into(),
+            cover: SYSTEMD_COVER.into(),
             handoff_timeout: Duration::from_secs(15),
             boot_timeout: Duration::from_secs(180),
             poll_interval: Duration::from_secs(1),
@@ -510,9 +518,64 @@ fn wait_for_real_pid(config: &WatchdogConfig) -> bool {
         if started.elapsed() >= config.handoff_timeout {
             let last = fs::read_link(&exe).ok();
             let _ = append_evidence(&config.evidence, &format!("handoff_last_exe {last:?}"));
-            return false;
+            describe_pid1(config, &exe);
+            // Fast reboot only for a wrapper that is provably stuck as PID 1.
+            // Anything else (stock systemd that bypassed the cover, a slow
+            // init.wrapper, an unreadable exe) gets the boot-marker deadline.
+            if same_file(&exe, &config.wrapper) {
+                return false;
+            }
+            let cover = match detach(&config.cover) {
+                Ok(()) => "cover_detached".to_owned(),
+                Err(error) => format!("cover_detach_error {error}"),
+            };
+            let _ = append_evidence(&config.evidence, &format!("handoff_bypassed {cover}"));
+            return true;
         }
         std::thread::sleep(config.poll_interval);
+    }
+}
+
+/// What PID 1 is when the handoff was not observed: identities and labels.
+fn describe_pid1(config: &WatchdogConfig, exe: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| match fs::metadata(path) {
+        Ok(meta) => format!("{}:{}", meta.dev(), meta.ino()),
+        Err(error) => format!("<{error}>"),
+    };
+    let status = |pid: &str| {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .map(|text| {
+                text.lines()
+                    .filter(|line| {
+                        ["Name:", "PPid:", "CapEff:"]
+                            .iter()
+                            .any(|key| line.starts_with(key))
+                    })
+                    .map(|line| line.replace('\t', " "))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(|error| format!("<{error}>"))
+    };
+    let label = |pid: &str| {
+        fs::read_to_string(format!("/proc/{pid}/attr/current"))
+            .map(|text| text.trim_end_matches(['\0', '\n']).to_owned())
+            .unwrap_or_else(|error| format!("<{error}>"))
+    };
+    let pid = config.pid.to_string();
+    let lines = [
+        format!(
+            "pid1 exe={} real={} wrapper={}",
+            identity(exe),
+            identity(&config.real),
+            identity(&config.wrapper)
+        ),
+        format!("pid1 {} label={}", status(&pid), label(&pid)),
+        format!("pid1 self {} label={}", status("self"), label("self")),
+    ];
+    for line in lines {
+        let _ = append_evidence(&config.evidence, &line);
     }
 }
 
@@ -612,6 +675,8 @@ mod tests {
             trace: dir.join("trace"),
             pid: std::process::id(),
             exe_override: None,
+            wrapper: "/proc/self/exe".into(),
+            cover: dir.join("cover-mount"),
             handoff_timeout: Duration::from_millis(20),
             boot_timeout: Duration::from_millis(20),
             poll_interval: Duration::from_millis(2),
@@ -704,9 +769,43 @@ mod tests {
         fs::write(&config.real, "real").unwrap();
         let wrapper = dir.join("cover");
         fs::write(&wrapper, "wrapper").unwrap();
-        config.exe_override = Some(wrapper);
+        config.exe_override = Some(wrapper.clone());
+        config.wrapper = wrapper;
         let outcome = watchdog(&config, |_| {});
         assert_eq!(outcome, WatchdogOutcome::RebootHandoffTimeout);
+    }
+
+    #[test]
+    fn pid1_that_is_neither_wrapper_nor_real_waits_for_the_boot_marker() {
+        // The cold-boot case: stock systemd started without the cover, or its
+        // exe cannot be matched. Not a hang; only the boot deadline applies.
+        let dir = temp_dir("bypassed");
+        let mut config = watchdog_config(&dir);
+        let stock = dir.join("stock");
+        fs::write(&stock, "stock").unwrap();
+        config.exe_override = Some(stock);
+        config.boot_timeout = Duration::from_millis(200);
+        fs::write(&config.boot_marker, "stock").unwrap();
+        let mut calls = Vec::new();
+        assert_eq!(
+            watchdog(&config, |outcome| calls.push(outcome)),
+            WatchdogOutcome::Booted
+        );
+        assert!(calls.is_empty());
+        let evidence = fs::read_to_string(&config.evidence).unwrap();
+        assert!(
+            evidence.contains("handoff_bypassed cover_detach_error"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("pid1 exe="), "{evidence}");
+
+        // Same, but the boot never completes: the boot deadline reboots.
+        fs::remove_file(&config.boot_marker).unwrap();
+        config.boot_timeout = Duration::from_millis(20);
+        assert_eq!(
+            watchdog(&config, |_| {}),
+            WatchdogOutcome::RebootBootTimeout
+        );
     }
 
     #[test]
