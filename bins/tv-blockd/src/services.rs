@@ -166,7 +166,7 @@ mod tests {
     /// makes the whole early policy fail (open) at boot.
     fn early_init_accepts(unit: &str) -> bool {
         unit.len() < 256
-            && [".service", ".timer", ".path", ".socket"]
+            && [".service", ".timer", ".path", ".socket", ".busname"]
                 .iter()
                 .any(|suffix| unit.ends_with(suffix))
             && unit.bytes().all(|byte| {
