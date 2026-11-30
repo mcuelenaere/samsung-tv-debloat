@@ -142,7 +142,10 @@ impl Assessment {
     }
 
     pub fn tested_builds(&self) -> Vec<String> {
-        let mut builds = vec![self.tested_build.clone()];
+        let mut builds = Vec::new();
+        if !self.tested_build.is_empty() {
+            builds.push(self.tested_build.clone());
+        }
         builds.extend(self.additional_tested_builds.iter().cloned());
         builds
     }
@@ -155,7 +158,13 @@ impl Assessment {
                 "Build: {}",
                 self.fingerprint.build_id.as_deref().unwrap_or("unknown")
             ),
-            format!("Tested builds: {}", self.tested_builds().join(", ")),
+            format!(
+                "Tested builds: {}",
+                match self.tested_builds().is_empty() {
+                    true => "none yet".to_owned(),
+                    false => self.tested_builds().join(", "),
+                }
+            ),
             format!(
                 "Kernel: {}",
                 self.fingerprint
@@ -303,10 +312,11 @@ impl Profile {
         }
 
         let mut differences = Vec::new();
-        if !self
-            .tested_builds()
-            .iter()
-            .any(|build| fingerprint.build_id.as_deref() == Some(*build))
+        if !self.tested_builds().is_empty()
+            && !self
+                .tested_builds()
+                .iter()
+                .any(|build| fingerprint.build_id.as_deref() == Some(*build))
         {
             differences.push(format!(
                 "build {} differs from {}",
@@ -314,7 +324,9 @@ impl Profile {
                 self.tested_build
             ));
         }
-        if fingerprint.kernel_release.as_deref() != Some(self.tested_kernel) {
+        if !self.tested_kernel.is_empty()
+            && fingerprint.kernel_release.as_deref() != Some(self.tested_kernel)
+        {
             differences.push(format!(
                 "kernel {} differs from {}",
                 fingerprint.kernel_release.as_deref().unwrap_or("unknown"),
@@ -323,7 +335,9 @@ impl Profile {
         }
         let status = if !failures.is_empty() {
             Status::Incompatible
-        } else if !differences.is_empty() {
+        } else if !differences.is_empty() || self.tested_builds().is_empty() {
+            // A prerequisite-gated route with no validated build yet reports
+            // compatible-untested, never tested.
             Status::Compatible
         } else {
             Status::Tested
@@ -345,8 +359,16 @@ impl Profile {
     }
 
     pub fn tested_builds(&self) -> Vec<&str> {
-        let mut builds = vec![self.tested_build];
-        builds.extend_from_slice(self.additional_tested_builds);
+        let mut builds: Vec<&str> = Vec::new();
+        if !self.tested_build.is_empty() {
+            builds.push(self.tested_build);
+        }
+        builds.extend(
+            self.additional_tested_builds
+                .iter()
+                .copied()
+                .filter(|build| !build.is_empty()),
+        );
         builds
     }
 
@@ -405,6 +427,74 @@ pub const QN90B: Profile = Profile {
     compatible_build_prefixes: &["T-PTM"],
     additional_tested_builds: &["T-PTMDEUC-REL-202602250226"],
 };
+
+/// The signed-archive launcher route (`sdbd-tarlauncher`), model independent.
+///
+/// This route needs no kernel exploit and no per-build addresses. It only needs
+/// Samsung's own capability-bearing binaries, so the gate is a set of live
+/// prerequisite probes rather than a model or build family:
+///
+/// * `/usr/bin/dotnet` with `cap_setgid,cap_sys_admin=ei`;
+/// * `/usr/sbin/sdbd-tarlauncher` with `cap_setgid,cap_setuid=eip`;
+/// * a `tar` that supports `--to-command`.
+///
+/// The capability *flags* are verified separately by [`crate::archive`], which
+/// parses `getcap` output; the markers below only prove presence and tar
+/// support. Builds and kernels are not restricted, but every build except the
+/// ones listed as tested stays `compatible-untested`.
+pub const ARCHIVE: Profile = Profile {
+    name: "archive",
+    // LS32FM702 ("RoseL" monitor, Tizen 9.0): the build this route was brought
+    // up against. Keep `tested_build` meaningful: add a build here only after
+    // this implementation, not just upstream's, has run on it.
+    tested_build: "",
+    build_family: "T-",
+    tested_kernel: "",
+    kernel_family: "",
+    architecture: "armv7l",
+    tizen_prefix: "Tizen",
+    additional_tizen_prefixes: &[],
+    required_capabilities: &["dotnet", "archive-launcher", "tar-to-command"],
+    capability_probes: &[
+        ("archive-launcher", "test -x /usr/sbin/sdbd-tarlauncher"),
+        (
+            "tar-to-command",
+            "/usr/bin/tar --help 2>&1 | grep -q -- --to-command",
+        ),
+    ],
+    compatible_builds: &[],
+    compatible_build_prefixes: &[],
+    additional_tested_builds: &[],
+};
+
+/// Which root acquisition route to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Route {
+    /// Prefer FDET on a tested PontusM build, otherwise the archive route.
+    #[default]
+    Auto,
+    Fdet,
+    Archive,
+}
+
+impl Route {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Route::Auto),
+            "fdet" => Some(Route::Fdet),
+            "archive" => Some(Route::Archive),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Route::Auto => "auto",
+            Route::Fdet => "fdet",
+            Route::Archive => "archive",
+        }
+    }
+}
 
 #[cfg(test)]
 pub(crate) mod tests {

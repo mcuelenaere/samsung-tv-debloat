@@ -15,6 +15,35 @@ agent or the host test suite.
 - Confirm staged files are removed after success and after an ordinary error.
 - Verify a concurrent `tv root` / `tv setup` attempt reports `busy`.
 
+## Archive root route
+
+Target evidence: on 2026-11-30 an LS32FM702 (`T-RSLMFWWC-0090-REL-202608271949`,
+Tizen 9.0, armv7l, kernel 5.4.261, no `/dev/sdp_pqe_fdet`, but a world-writable
+`/dev/sdp_mem`) was rooted with upstream v0.0.13 `archive-root probe`:
+authenticated UID/EUID/GID/EGID 0, `CapEff 0000003fffffffff`, runtime 6.0
+detected, system files unchanged, staging cleaned. Its prerequisites match this
+route's probes: `/usr/bin/dotnet cap_setgid,cap_sys_admin=ei` and
+`/usr/sbin/sdbd-tarlauncher cap_setgid,cap_setuid=eip`, and `tar --to-command`
+is available.
+
+The port in `crates/tv-root/src/archive.rs` is covered by host tests: key and
+archive generation, signature verification, staging and cleanup ordering,
+identity and exit-status parsing, and a complete `tv setup` run against a fake
+transport. Those tests are not a substitute for a TV run.
+
+- Run `tv root <tv> --check` and confirm the archive assessment reports the
+  prerequisite markers and effective capabilities, and that a PontusM build
+  still selects FDET under `auto`.
+- Run `tv root <tv> --route archive --command 'id'`; confirm the identity
+  markers, `archive-command-exit=0`, and that the staging directory and both
+  `on-demand` files are gone afterwards.
+- Repeat with a failing command; its own status must be reported and staging
+  must still be removed.
+- Run `tv setup <tv> --route archive` with a bundle built for that exact build;
+  confirm the driver completes, `setup-status=ok`, and that the hashes of
+  `/etc/passwd` and `/usr/share/sdbd/public.pem` are unchanged.
+- Only then add that build to `compatibility::ARCHIVE.additional_tested_builds`.
+
 ## One-shot setup and packages
 
 - Build the static ARM `tv-pkg` (separate implementation) and every suite

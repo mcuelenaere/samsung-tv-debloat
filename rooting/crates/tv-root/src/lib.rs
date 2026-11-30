@@ -5,6 +5,7 @@
 //! `tv-setup` executables, so the main workspace builds with this directory
 //! physically absent.
 
+pub mod archive;
 pub mod bundle;
 pub mod compatibility;
 pub mod error;
