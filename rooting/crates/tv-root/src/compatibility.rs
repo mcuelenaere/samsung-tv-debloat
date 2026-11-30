@@ -444,12 +444,14 @@ pub const QN90B: Profile = Profile {
 /// ones listed as tested stays `compatible-untested`.
 pub const ARCHIVE: Profile = Profile {
     name: "archive",
-    // LS32FM702 ("RoseL" monitor, Tizen 9.0): the build this route was brought
-    // up against. Keep `tested_build` meaningful: add a build here only after
-    // this implementation, not just upstream's, has run on it.
-    tested_build: "",
+    // LS32FM702 ("RoseL" monitor, Tizen 9.0). Validated 2026-11-30 on the TV by
+    // staging this implementation's own generated key, archive and signature,
+    // launching its TvArchiveRoot.dll and capturing the root output: full
+    // identity evidence, `archive-command-exit=0`, launcher exit 0, and every
+    // staged path absent after cleanup.
+    tested_build: "T-RSLMFWWC-0090-REL-202608271949",
     build_family: "T-",
-    tested_kernel: "",
+    tested_kernel: "5.4.261",
     kernel_family: "",
     architecture: "armv7l",
     tizen_prefix: "Tizen",

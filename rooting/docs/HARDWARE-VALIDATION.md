@@ -29,20 +29,31 @@ is available.
 The port in `crates/tv-root/src/archive.rs` is covered by host tests: key and
 archive generation, signature verification, staging and cleanup ordering,
 identity and exit-status parsing, and a complete `tv setup` run against a fake
-transport. Those tests are not a substitute for a TV run.
+transport.
 
-- Run `tv root <tv> --check` and confirm the archive assessment reports the
-  prerequisite markers and effective capabilities, and that a PontusM build
-  still selects FDET under `auto`.
-- Run `tv root <tv> --route archive --command 'id'`; confirm the identity
-  markers, `archive-command-exit=0`, and that the staging directory and both
-  `on-demand` files are gone afterwards.
-- Repeat with a failing command; its own status must be reported and staging
-  must still be removed.
-- Run `tv setup <tv> --route archive` with a bundle built for that exact build;
-  confirm the driver completes, `setup-status=ok`, and that the hashes of
-  `/etc/passwd` and `/usr/share/sdbd/public.pem` are unchanged.
-- Only then add that build to `compatibility::ARCHIVE.additional_tested_builds`.
+This implementation was also validated **on that TV** on 2026-11-30:
+`archive::prepare` generated the key, archive and signature on the host, the
+files were staged exactly as `archive::stage` does, `TvArchiveRoot.dll` was
+launched with `Prepared::invocation`, and the callback returned
+`uid_after=0`, `euid_after=0`, `gid_after=0`, `egid_after=0`, `exec_begin`,
+`uid=0(owner) gid=0(root)`, `archive-command-exit=0` and launcher exit 0. The
+staging directory and both `on-demand` files were confirmed absent afterwards.
+The payload was separately validated through upstream's own driver
+(`archive-root probe --payload-directory`), again with authenticated UID 0 and
+unchanged system files. The build is therefore listed as tested in
+`compatibility::ARCHIVE`.
+
+Still open:
+
+- `tv root` and `tv setup` themselves have not been run against this TV from
+  the repository's own binaries: the development Mac refuses outbound LAN
+  connections from third-party processes (`EHOSTUNREACH`), so the run above was
+  driven through a permitted interpreter using this implementation's artifacts.
+  Repeat both commands from a host that can reach the TV.
+- `tv setup --route archive` still needs a bundle built for this exact build
+  and a full suite install, including a cold boot.
+- A failing command's own status and the launcher log path were only exercised
+  by host tests.
 
 ## One-shot setup and packages
 

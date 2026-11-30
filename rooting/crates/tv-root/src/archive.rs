@@ -351,6 +351,11 @@ impl Prepared {
         &self.staging
     }
 
+    /// Host directory holding the generated key material and archive.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn archive_name(&self) -> String {
         format!("{}.tar.gz", self.package)
     }
@@ -742,9 +747,20 @@ SAMSUNG_TV_ROOT_CAPABILITY_ARCHIVE_LAUNCHER=ready
 SAMSUNG_TV_ROOT_CAPABILITY_TAR_TO_COMMAND=ready
 ";
         let assessment = ARCHIVE.assess(output);
-        assert_eq!(assessment.status, Status::Compatible);
+        assert_eq!(assessment.status, Status::Tested);
         assert!(assessment.require_compatible().is_ok());
-        assert!(assessment.tested_builds().is_empty());
+        assert_eq!(
+            assessment.tested_builds(),
+            vec!["T-RSLMFWWC-0090-REL-202608271949".to_owned()]
+        );
+
+        // Any other Samsung build is accepted as compatible-untested, never
+        // refused for its build family, but it does not report tested.
+        let other = output.replace(
+            "T-RSLMFWWC-0090-REL-202608271949",
+            "T-PTMDEUC-REL-202602250226",
+        );
+        assert_eq!(ARCHIVE.assess(&other).status, Status::Compatible);
 
         let missing = output.replace("SAMSUNG_TV_ROOT_CAPABILITY_TAR_TO_COMMAND=ready", "");
         assert!(ARCHIVE.assess(&missing).require_compatible().is_err());
