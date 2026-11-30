@@ -44,7 +44,6 @@ fn main() {
     println!("run_dir={run_dir}");
     println!("directory={}", prepared.directory().display());
     println!("invocation={}", prepared.invocation());
-    println!("target_build={}", bundle.manifest.target_build);
 
     let push = |local: PathBuf, remote: String| {
         println!("push\t{}\t{}", local.display(), remote);

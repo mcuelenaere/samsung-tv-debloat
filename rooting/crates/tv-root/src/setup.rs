@@ -503,10 +503,21 @@ mod tests {
             "T-PTMAKUC-REL-202310071804",
             "T-RSLMFWWC-0090-REL-202608271949",
         );
-        let outputs = vec![format!("{other}[exit:test-token:0]\n")];
+        // FDET refuses this build, and the archive fallback must refuse too
+        // before anything is staged: its prerequisite markers are absent.
+        let archive_probe = other.replace("SAMSUNG_TV_ROOT_CAPABILITY_DOTNET=ready", "");
+        let outputs = vec![
+            format!("{other}[exit:test-token:0]\n"),
+            format!("{archive_probe}[exit:test-token:0]\n"),
+            "/usr/bin/dotnet cap_setgid,cap_sys_admin=ei\n[exit:test-token:0]\n".to_owned(),
+            "aaa  /etc/passwd\n[exit:test-token:0]\n".to_owned(),
+        ];
         let mut transport = FakeTransport::new(outputs);
         let error = run(&mut transport, &options(dir.path())).unwrap_err();
-        assert!(error.to_string().contains("incompatible"), "{error}");
+        assert!(
+            error.to_string().contains("no usable root route"),
+            "{error}"
+        );
         assert!(transport.pushed.is_empty());
     }
 
@@ -633,8 +644,14 @@ SAMSUNG_TV_ROOT_CAPABILITY_TAR_TO_COMMAND=ready
 ";
         let hashes = "aaa  /etc/passwd\nbbb  /usr/share/sdbd/public.pem";
         let absent = "absent\n[exit:test-token:0]\n".to_owned();
+        // The first (FDET) preflight is incompatible with this build, so `auto`
+        // has to fall back to the archive route rather than being told to use it.
+        let fdet_incompatible = TESTED.replace(
+            "T-PTMAKUC-REL-202310071804",
+            "T-RSLMFWWC-0090-REL-202608271949",
+        );
         let outputs = vec![
-            format!("{TESTED}[exit:test-token:0]\n"),
+            format!("{fdet_incompatible}[exit:test-token:0]\n"),
             format!("{archive_probe}[exit:test-token:0]\n"),
             "/usr/bin/dotnet cap_setgid,cap_sys_admin=ei\n\
              /usr/sbin/sdbd-tarlauncher cap_setgid,cap_setuid=eip\n[exit:test-token:0]\n"
@@ -651,7 +668,7 @@ SAMSUNG_TV_ROOT_CAPABILITY_TAR_TO_COMMAND=ready
         ];
         let mut transport = FakeTransport::new(outputs);
         let mut options = options(dir.path());
-        options.route = Route::Archive;
+        options.route = Route::Auto;
         options.archive_payload = payload_dir;
         let outcome = run(&mut transport, &options).unwrap();
 
