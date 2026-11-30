@@ -1,16 +1,13 @@
 name: Release
 
-# Manual: a release pins two human decisions the workflow can't infer — the
-# version string and the exact reviewed TV firmware build the setup bundle is
-# validated against (TARGET_BUILD). Dispatch from the ref you want to ship.
+# Manual: the version string is a human decision. Dispatch from the ref you
+# want to ship. The setup bundle is firmware-agnostic; `tv setup` gates on the
+# compatibility profile.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Release version, e.g. 0.1.0 (tag becomes v<version>)
-        required: true
-      target_build:
-        description: Exact reviewed firmware build for the setup bundle (TARGET_BUILD)
         required: true
       draft:
         description: Create the release as a draft
@@ -83,8 +80,6 @@ jobs:
           build FdetProbe31.csproj netcoreapp3.1 legacy
 
       - name: Assemble setup bundle
-        env:
-          TARGET_BUILD: ${{ inputs.target_build }}
         run: rooting/build-suite-bundle.sh --output "$RUNNER_TEMP/tv-setup-bundle"
 
       # Linux x86_64 host CLIs.
@@ -191,12 +186,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-          TARGET_BUILD: ${{ inputs.target_build }}
         run: |
           tag="v$VERSION"
           cat > notes.md <<EOF
-          The setup bundle in this release only installs on TV firmware
-          **\`$TARGET_BUILD\`**. \`tv setup\` checks this and refuses any other build.
+          The setup bundle installs on every firmware build \`tv root --check\` reports as
+          \`tested\` or \`compatible-untested\`; \`tv setup\` refuses the rest.
 
           Download the archive for your computer, extract it, then from inside the folder:
 

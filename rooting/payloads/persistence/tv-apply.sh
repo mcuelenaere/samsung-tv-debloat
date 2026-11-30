@@ -20,7 +20,6 @@ umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
-BUILD=T-PTMDEUC-REL-202602250226
 PRISTINE_HOOK_SHA=c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61
 PREVIOUS_HOOK_SHA=27fd5e7abd20a1178a2f395fa6d8c5ae8e241a0bc57fb58f75315c66ea969b94
 HOOK=/opt/etc/parseinfo.sh
@@ -165,7 +164,6 @@ is_sha "$ACCEPTED_HOOK_SHA" || fail "bad ACCEPTED_HOOK_SHA"
 is_sha "$TARGET_HOOK_SHA" || fail "bad TARGET_HOOK_SHA"
 
 [ "$(id -u)" = 0 ] || fail "must run as UID 0"
-[ "$(sed -n 's/^BUILD_ID=//p' /etc/tizen-release)" = "$BUILD" ] || fail "wrong firmware build"
 for tool in chown chmod chsmack sha256sum stat sed cut mv cp sync grep; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing tool: $tool"
 done

@@ -121,7 +121,7 @@ Do not use the retired manual launcher. Build the binary here, then install the
 
 ```sh
 ./build-dropbear.sh
-TARGET_BUILD=<exact-reviewed-build> rooting/build-suite-bundle.sh
+rooting/build-suite-bundle.sh
 tv setup <tv> --bundle <bundle-dir>
 ```
 

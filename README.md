@@ -23,15 +23,17 @@ Everything comes back by itself after a reboot.
 
 ## Supported TVs
 
-Root only works on firmware the exploit has been checked against. Each release
-bundle targets **one exact firmware build**, named in its release notes, and
-`tv setup` refuses to run on any other build.
+Root only works on firmware the exploit has been checked against. One release
+bundle covers every build that `tv root --check` accepts; `tv setup` refuses
+the rest. Setup also only replaces Samsung's boot hook when it is
+byte-identical to the stock copy it was reviewed against, and fails closed
+otherwise.
 
 | Firmware build               | Status   |
 | ---------------------------- | -------- |
-| `T-PTMDEUC-REL-202602250226` | tested; the v0.0.1 bundle targets this |
-| `T-PTMAKUC-REL-202310071804` | tested; build your own bundle (see [Setup bundle](#setup-bundle)) |
-| other `T-PTM…` builds        | untested; `tv root --check` reports `compatible-untested`, and you need a bundle built for that exact build |
+| `T-PTMDEUC-REL-202602250226` | tested |
+| `T-PTMAKUC-REL-202310071804` | tested |
+| other `T-PTM…` builds        | untested; `tv root --check` reports `compatible-untested` |
 
 The TV's Settings menu only shows a shortened version number. Step 4 below
 prints the full build ID.
@@ -97,8 +99,8 @@ This only reads information and changes nothing:
 ./tv root 192.168.1.50 --check
 ```
 
-Look at the `Build:` line. For `tv setup` to work it must match the firmware
-named in the release notes.
+Look at the `Compatibility:` line. `tv setup` only runs when it is `tested` or
+`compatible-untested`.
 
 ### 5. Install
 
@@ -278,7 +280,7 @@ Unsigned ELFs only execute from `/run` (UEP); see `docs/samsung-tv-uep.md`.
 After the component binaries and the separately built static `tv-pkg` exist:
 
 ```sh
-TARGET_BUILD=T-PTMAKUC-REL-202310071804 rooting/build-suite-bundle.sh
+rooting/build-suite-bundle.sh
 ```
 
 This emits every suite `.tvpkg` plus a setup bundle whose `setup-manifest.json`

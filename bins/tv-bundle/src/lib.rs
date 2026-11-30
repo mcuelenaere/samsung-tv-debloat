@@ -167,7 +167,6 @@ pub struct PersistenceBundle {
 #[serde(deny_unknown_fields)]
 pub struct SetupManifest {
     pub format: u32,
-    pub target_build: String,
     pub bundle_sha256: String,
     pub fdet: FdetBundle,
     pub tv_pkg: BundleFile,
@@ -436,16 +435,9 @@ fn zip_datetime() -> zip::DateTime {
 /// ```
 pub fn build_setup_manifest(
     root: &Path,
-    target_build: &str,
     order: &[(String, String)],
     output: &Path,
 ) -> io::Result<SetupManifest> {
-    if target_build.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "target build must not be empty",
-        ));
-    }
     let file = |path: &str| -> io::Result<BundleFile> {
         let (_, bytes) = read_regular(root, path)?;
         Ok(BundleFile {
@@ -490,7 +482,6 @@ pub fn build_setup_manifest(
     units.sort_by(|left, right| left.path.cmp(&right.path));
     let mut manifest = SetupManifest {
         format: SETUP_FORMAT,
-        target_build: target_build.to_owned(),
         bundle_sha256: String::new(),
         fdet: FdetBundle {
             modern: variant("fdet/modern")?,
@@ -545,11 +536,7 @@ pub fn bundle_digest(manifest: &SetupManifest) -> String {
         rows.push(format!("persistence-unit {} {}", unit.path, unit.sha256));
     }
     rows.sort();
-    sha256(
-        [manifest.target_build.as_str(), rows.join("\n").as_str()]
-            .join("\n")
-            .as_bytes(),
-    )
+    sha256(rows.join("\n").as_bytes())
 }
 
 /// Reads a package-order file: one `<id> <path>` pair per line; `#` comments
@@ -731,7 +718,6 @@ mod tests {
         let output = dir.path().join("setup-manifest.json");
         let manifest = build_setup_manifest(
             dir.path(),
-            "T-TEST",
             &[("a".into(), "packages/a.tvpkg".into())],
             &output,
         )

@@ -202,17 +202,13 @@ ensure_trust() {
     echo "trust=generated"
 }
 
-TARGET_BUILD=$(plan_value target_build)
 BUNDLE_SHA=$(plan_value bundle_sha256)
 RUNTIME=$(plan_value runtime)
 STAGING=$(plan_value staging)
 KEY=$(plan_value key)
-[ -n "$TARGET_BUILD" ] && [ -n "$BUNDLE_SHA" ] && [ -n "$RUNTIME" ] ||
+[ -n "$BUNDLE_SHA" ] && [ -n "$RUNTIME" ] ||
     { echo "setup-driver: incomplete plan" >&2; exit 1; }
 [ "$STAGING" = "$ROOT" ] || { echo "setup-driver: plan root mismatch" >&2; exit 1; }
-
-[ "$(sed -n 's/^BUILD_ID=//p' /etc/tizen-release)" = "$TARGET_BUILD" ] ||
-    fail "target build is not $TARGET_BUILD"
 
 # Recompute the whole-bundle digest from the plan's digest rows. The host
 # verified every byte before upload; this catches a partial or mixed upload.
@@ -220,7 +216,7 @@ digest_rows=$(mktemp)
 trap 'rm -f "$digest_rows"; cleanup' EXIT
 sed -n 's/^digest_row=//p' "$PLAN" | sort > "$digest_rows"
 digest_body=$(cat "$digest_rows")
-actual_bundle_sha=$({ printf '%s\n' "$TARGET_BUILD"; printf '%s' "$digest_body"; } | sha256sum | cut -d ' ' -f 1)
+actual_bundle_sha=$(printf '%s' "$digest_body" | sha256sum | cut -d ' ' -f 1)
 [ "$actual_bundle_sha" = "$BUNDLE_SHA" ] || fail "setup bundle digest mismatch"
 
 # Verify every file the driver will use before changing anything.
@@ -368,7 +364,7 @@ EOF
 
 {
     printf 'setup completed %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf 'target_build=%s\n' "$TARGET_BUILD"
+    printf 'build=%s\n' "$(sed -n 's/^BUILD_ID=//p' /etc/tizen-release)"
     printf 'bundle_sha256=%s\n' "$BUNDLE_SHA"
     printf 'runtime=%s\n' "$RUNTIME"
 } > /opt/tv-suite/var/setup.log

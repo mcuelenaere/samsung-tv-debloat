@@ -18,8 +18,8 @@ agent or the host test suite.
 ## One-shot setup and packages
 
 - Build the static ARM `tv-pkg` (separate implementation) and every suite
-  component, then run `rooting/build-suite-bundle.sh` with the exact reviewed
-  `TARGET_BUILD`.
+  component, then run `rooting/build-suite-bundle.sh`. The same bundle must
+  install on every tested build.
 - Fresh install: `tv setup <tv> --bundle <dir> [--key <pub>]`; confirm every
   component is registered, `tv-authd` answers on the broker socket, the UI is
   registered, and the five services are active.
