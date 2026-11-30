@@ -49,18 +49,25 @@ fail() {
 
 # tv-authd serves the root role only to uid 0 with System::Privileged, but
 # this driver runs under FDET as uid 0 with the label "User", so a TPK install
-# through tv-authd is rejected. Run tv-pkg as a transient unit of PID 1, which
-# gets System::Privileged. </dev/null: this script itself arrives on stdin.
+# through tv-authd is rejected. Run bundle ELFs as a transient unit of PID 1,
+# which gets System::Privileged. </dev/null: this script itself arrives on stdin.
+# Some firmware (Tizen 9) only executes unsigned ELFs from read-only mounts, so
+# $RUN is bound read-only into the unit. The bootstrap tv-pkg stays in $RUN:
+# /opt/tv-suite/bin/tv-pkg belongs to the tv-pkg package, which refuses to
+# replace a file it does not own or that changed under it.
 # Packages' undo commands run /run/opt/tv-suite/bin/<daemon>, the same private
 # bind of /opt/tv-suite/bin the daemon units use (UEP refuses ELFs in /opt);
 # the leading "-" skips it on a fresh TV where the directory is not there yet.
-# tv-pkg itself runs through that bind too: unsigned ELFs only execute from
-# read-only mounts, so the writable $RUN copy is refused on some firmware.
-tvpkg() {
+privileged() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
+        -p "BindReadOnlyPaths=$RUN" \
         -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
-        /run/opt/tv-suite/bin/tv-pkg "$@" </dev/null
+        "$@" </dev/null
+}
+
+tvpkg() {
+    privileged "$RUN/tv-pkg" "$@"
 }
 
 sha_file() {
@@ -245,9 +252,8 @@ EOF
 
 mkdir -p "$RUN"
 chmod 700 "$RUN"
-mkdir -p /opt/tv-suite/bin
-cp "$ROOT/tv-pkg" /opt/tv-suite/bin/tv-pkg
-chmod 700 /opt/tv-suite/bin/tv-pkg
+cp "$ROOT/tv-pkg" "$RUN/tv-pkg"
+chmod 700 "$RUN/tv-pkg"
 
 if [ -n "$UNINSTALL" ]; then
     uninstall
@@ -295,9 +301,9 @@ while read -r id path _ <&3; do
     # when missing).
     if [ "$id" = tv-authd ]; then
         [ -x /opt/tv-auth/tv-authd ] || fail "tv-authd binary missing after install"
-        mkdir -p /run/opt/tv-auth
-        mount -o bind,ro /opt/tv-auth /run/opt/tv-auth
-        /run/opt/tv-auth/tv-authd --enroll-trust >/dev/null || fail "trust enrollment failed"
+        cp /opt/tv-auth/tv-authd "$RUN/tv-authd"
+        chmod 700 "$RUN/tv-authd"
+        privileged "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
         systemctl try-restart tv-authd.service >/dev/null 2>&1 || true
     fi
 done 3<<EOF
