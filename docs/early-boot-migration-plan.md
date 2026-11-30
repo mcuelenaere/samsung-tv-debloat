@@ -9,8 +9,8 @@ disarms itself before its first mount, and the watchdog re-arms only after
 the AT-HUB marker. Two cold boots (power cycles) tripped a watchdog false
 alarm: the real-systemd alias picked up the cover through mount
 propagation, so a late hook and the watchdog misread stock systemd (see
-"Cold boot false alarm" below). Fixed and verified on a warm boot; pending:
-one more power cycle.
+"Cold boot false alarm" below). Fixed; a warm boot and a power cycle then
+both handed off with the full policy.
 `deploy.sh disable` or the `/opt/tv-suite/early-disabled` stop file returns
 the TV to stock boots.**
 
@@ -592,6 +592,14 @@ as on the TV; without the fix its `late` case logs `armed`. On tv-living
 handed off with 49 masks, then `booted`, `rearmed`. A cold boot that loses
 the race is now expected to log `late` and boot stock without early masks
 (tv-blockd masks late), then re-arm.
+
+Power cycle after the fix (2026-11-30, boot `2e445b0a…`, unplugged 30 s):
+the hook armed at 1.10 s with `real_id=45843:4704`; the wrapper traced
+`start` through `exec` at 1.21 s (`policy masks=49`, `hosts mounted`,
+`handoff`); the watchdog logged `real_pid_detected`, `booted` and `rearmed`.
+PID 1 is `/run/tv-suite/systemd.real`, and Home and tv-blockd are up. This
+cold boot won the race. The earlier two lost it, so a later cold boot may
+still come up `late` (stock, re-armed).
 
 Changes:
 - **Watchdog:** at the 15 s deadline it reboots only if PID 1 is the same
