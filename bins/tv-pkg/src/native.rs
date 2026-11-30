@@ -129,6 +129,7 @@ pub fn install(
     };
     let previous_manifest = previous.map_or(&empty, |state| &state.manifest);
     let recorded = expected(previous_manifest);
+    let incoming = expected(&manifest);
     let new_paths: HashSet<String> = manifest.owned_paths().into_iter().collect();
     for other in others {
         if let Some(path) = other
@@ -155,6 +156,9 @@ pub fn install(
                     "{path} was modified; refusing to replace it"
                 )))
             }
+            // Adopt an unowned file that already has the package's content
+            // (e.g. a bootstrap copy of tv-pkg): replacing it loses nothing.
+            (current, None) if incoming.get(&path).is_some_and(|e| matches(e, &current)) => {}
             (_, None) => {
                 return Err(Error::conflict(format!(
                     "{path} exists without tv-pkg ownership; refusing to replace it"
@@ -509,10 +513,10 @@ impl<'a> Transaction<'a> {
         self.dir.join(format!("backup-{}", self.journal.undo.len()))
     }
 
-    /// Back up whatever is at `live`, then rename `staged` into place.
+    /// Back up whatever is at `live`, then move `staged` into place.
     fn replace(&mut self, live: &Path, staged: &Path) -> Result<(), Error> {
         self.retire(live)?;
-        fs::rename(staged, live).map_err(|e| Error::io(format!("install {}", live.display()), e))
+        move_path(staged, live).map_err(|e| Error::io(format!("install {}", live.display()), e))
     }
 
     /// Move whatever is at `live` into the transaction backup.
@@ -525,7 +529,7 @@ impl<'a> Transaction<'a> {
             live: live.to_owned(),
             backup: backup.clone(),
         })?;
-        fs::rename(live, &backup).map_err(|e| Error::io(format!("back up {}", live.display()), e))
+        move_path(live, &backup).map_err(|e| Error::io(format!("back up {}", live.display()), e))
     }
 
     fn write_runtime(&mut self, live: &Path, bytes: Option<&[u8]>) -> Result<(), Error> {
@@ -549,7 +553,11 @@ impl<'a> Transaction<'a> {
     /// problems.
     fn rollback(self, error: Error) -> Error {
         match self.undo() {
-            Ok(()) => error,
+            Ok(warnings) if warnings.is_empty() => error,
+            Ok(warnings) => Error {
+                code: error.code,
+                message: format!("{}; {}", error.message, warnings.join("; ")),
+            },
             Err(problems) => Error {
                 code: error.code,
                 message: format!("{}; {problems}", error.message),
@@ -559,7 +567,10 @@ impl<'a> Transaction<'a> {
 
     /// Undo every recorded step and restore the previous unit state. Backups
     /// are kept, and the problems returned, if anything could not be restored.
-    fn undo(self) -> Result<(), String> {
+    /// A previously running unit that does not start again is only a warning:
+    /// the backups cannot help it, and keeping them would fail every later run
+    /// in `recover` (e.g. a unit whose runtime file was deleted while it ran).
+    fn undo(self) -> Result<Vec<String>, String> {
         let systemd = Systemd(self.ctx.runner);
         let mut problems = Vec::new();
         for unit in self.journal.units.iter().rev() {
@@ -572,7 +583,7 @@ impl<'a> Transaction<'a> {
         for step in self.journal.undo.into_iter().rev() {
             let result = match step {
                 // A missing backup means the crash came before the move.
-                Undo::Restore { live, backup } => match fs::rename(&backup, &live) {
+                Undo::Restore { live, backup } => match move_path(&backup, &live) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => {
                         Err(Error::io(format!("restore {}", live.display()), e))
                     }
@@ -601,15 +612,17 @@ impl<'a> Transaction<'a> {
         if let Err(e) = systemd.daemon_reload() {
             problems.push(e.message);
         }
+        let mut warnings = Vec::new();
         for name in self.journal.was_running.iter().rev() {
             if let Err(e) = systemd.start(name) {
-                problems.push(e.message);
+                warnings.push(format!("{name} not restarted: {}", e.message));
             }
         }
         if problems.is_empty() {
             let _ = fs::remove_dir_all(&self.dir);
-            return Ok(());
+            return Ok(warnings);
         }
+        problems.extend(warnings);
         Err(format!(
             "rollback incomplete ({}); backups kept in {}",
             problems.join("; "),
@@ -658,12 +671,15 @@ pub fn recover(ctx: &Context) -> Result<(), Error> {
         match journal {
             Some(journal) if !committed => {
                 let id = journal.id.clone();
-                Transaction { ctx, dir, journal }
+                let warnings = Transaction { ctx, dir, journal }
                     .undo()
                     .map_err(|problems| {
                         Error::failed(format!("interrupted {id} install: {problems}"))
                     })?;
                 eprintln!("tv-pkg: rolled back an interrupted {id} install");
+                for warning in warnings {
+                    eprintln!("tv-pkg: {warning}");
+                }
             }
             _ => fs::remove_dir_all(&dir)
                 .map_err(|e| Error::io(format!("remove {}", dir.display()), e))?,
@@ -716,6 +732,40 @@ pub fn remove(ctx: &Context, state: &State) -> Result<(), Error> {
         systemd.daemon_reload()?;
     }
     Ok(())
+}
+
+/// Rename `from` to `to`. When they are on different mounts (EXDEV: the
+/// transaction directory and a destination need not share one, as on Tizen 9
+/// firmware), copy `from` next to `to` with the same mode, owner and SMACK
+/// label, rename that copy into place, then remove `from`.
+fn move_path(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => copy_across(from, to),
+        result => result,
+    }
+}
+
+/// The EXDEV half of `move_path`.
+fn copy_across(from: &Path, to: &Path) -> io::Result<()> {
+    let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // ponytail: a crash between copy and rename leaves this file behind; the
+    // next move to the same path replaces it.
+    let copy = to.with_file_name(format!(".{}.tv-pkg-move", name.to_string_lossy()));
+    let _ = fs::remove_file(&copy);
+    let metadata = fs::symlink_metadata(from)?;
+    if metadata.file_type().is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, &copy)?;
+    } else {
+        fs::copy(from, &copy)?; // also copies the mode
+        fs::File::open(&copy)?.sync_all()?;
+    }
+    std::os::unix::fs::lchown(&copy, Some(metadata.uid()), Some(metadata.gid()))?;
+    let c = |path: &Path| c_path(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
+    if let Ok(Some(label)) = read_smack(&c(from)?) {
+        set_smack(&c(&copy)?, &label)?;
+    }
+    fs::rename(&copy, to)?;
+    fs::remove_file(from)
 }
 
 fn remove_if_present(path: &Path) -> Result<(), Error> {
@@ -823,4 +873,32 @@ fn read_smack(_: &std::ffi::CStr) -> io::Result<Option<String>> {
         io::ErrorKind::Unsupported,
         "SMACK needs Linux",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_across_moves_files_and_links_with_their_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("file"), dir.path().join("link"));
+        fs::write(&file, b"payload").unwrap();
+        set_mode(&file, 0o750).unwrap();
+        std::os::unix::fs::symlink("file", &link).unwrap();
+        let moved = dir.path().join("moved");
+        copy_across(&file, &moved).unwrap();
+        assert!(!file.exists());
+        assert_eq!(fs::read(&moved).unwrap(), b"payload");
+        assert_eq!(fs::metadata(&moved).unwrap().mode() & 0o7777, 0o750);
+        let moved_link = dir.path().join("moved-link");
+        copy_across(&link, &moved_link).unwrap();
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read_link(&moved_link).unwrap(), Path::new("file"));
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "no copy left behind"
+        );
+    }
 }
