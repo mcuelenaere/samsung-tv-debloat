@@ -15,6 +15,8 @@ export PATH LC_ALL
 
 ROOT=
 RUN=
+# Bootstrap copy of tv-pkg on vdfs (see `privileged`); removed on exit.
+BOOT=/opt/tv-bootstrap
 PLAN=
 UNINSTALL=
 PURGE=
@@ -36,7 +38,7 @@ cleanup() {
     status=$?
     trap - EXIT
     [ "$status" -eq 0 ] || echo "setup-status=failed"
-    rm -rf "$RUN" || true
+    rm -rf "$RUN" "$BOOT" || true
     [ -z "${stage:-}" ] || rm -rf "$stage" || true
     exit "$status"
 }
@@ -51,23 +53,27 @@ fail() {
 # this driver runs under FDET as uid 0 with the label "User", so a TPK install
 # through tv-authd is rejected. Run bundle ELFs as a transient unit of PID 1,
 # which gets System::Privileged. </dev/null: this script itself arrives on stdin.
-# Some firmware (Tizen 9) only executes unsigned ELFs from read-only mounts, so
-# $RUN is bound read-only into the unit. The bootstrap tv-pkg stays in $RUN:
-# /opt/tv-suite/bin/tv-pkg belongs to the tv-pkg package, which refuses to
-# replace a file it does not own or that changed under it.
-# Packages' undo commands run /run/opt/tv-suite/bin/<daemon>, the same private
-# bind of /opt/tv-suite/bin the daemon units use (UEP refuses ELFs in /opt);
-# the leading "-" skips it on a fresh TV where the directory is not there yet.
+# Some firmware (Tizen 9) only executes an unsigned ELF that lives on vdfs and
+# is reached through a read-only mount; a read-only bind of tmpfs ($RUN) is not
+# enough (status=203). So every ELF runs through a private read-only bind of an
+# /opt directory, as the daemon units do (UEP also refuses ELFs in /opt itself):
+# - the bootstrap tv-pkg from $BOOT, a directory no package owns
+#   (/opt/tv-suite/bin/tv-pkg belongs to the tv-pkg package, which refuses to
+#   replace a file it does not own or that changed under it);
+# - tv-authd from /opt/tv-auth, the same bind tv-authd.service uses;
+# - packages' undo commands from /opt/tv-suite/bin.
+# The leading "-" skips a directory a fresh TV does not have yet.
 privileged() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
-        -p "BindReadOnlyPaths=$RUN" \
+        -p "BindReadOnlyPaths=$BOOT:/run$BOOT" \
         -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
+        -p "BindReadOnlyPaths=-/opt/tv-auth:/run/opt/tv-auth" \
         "$@" </dev/null
 }
 
 tvpkg() {
-    privileged "$RUN/tv-pkg" "$@"
+    privileged "/run$BOOT/tv-pkg" "$@"
 }
 
 sha_file() {
@@ -252,8 +258,10 @@ EOF
 
 mkdir -p "$RUN"
 chmod 700 "$RUN"
-cp "$ROOT/tv-pkg" "$RUN/tv-pkg"
-chmod 700 "$RUN/tv-pkg"
+mkdir -p "$BOOT"
+chmod 700 "$BOOT"
+cp "$ROOT/tv-pkg" "$BOOT/tv-pkg"
+chmod 700 "$BOOT/tv-pkg"
 
 if [ -n "$UNINSTALL" ]; then
     uninstall
@@ -301,9 +309,8 @@ while read -r id path _ <&3; do
     # when missing).
     if [ "$id" = tv-authd ]; then
         [ -x /opt/tv-auth/tv-authd ] || fail "tv-authd binary missing after install"
-        cp /opt/tv-auth/tv-authd "$RUN/tv-authd"
-        chmod 700 "$RUN/tv-authd"
-        privileged "$RUN/tv-authd" --enroll-trust >/dev/null || fail "trust enrollment failed"
+        privileged /run/opt/tv-auth/tv-authd --enroll-trust >/dev/null ||
+            fail "trust enrollment failed"
         systemctl try-restart tv-authd.service >/dev/null 2>&1 || true
     fi
 done 3<<EOF
