@@ -1,6 +1,84 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "timezone": "Europe/Brussels",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "minimumReleaseAge": "3 days",
+  "ignorePaths": [
+    "research/**"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on monday"
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": null
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update digest-pinned Docker images annotated in shell scripts",
+      "managerFilePatterns": [
+        "/^toolchain/cross-build\\.sh$/",
+        "/^third_party/dropbear/build-dropbear\\.sh$/",
+        "/^bins/tv-authd/build-armv7\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[A-Z0-9_]+=\"?(?:[^\\s:\"]+):(?<currentValue>[^@\\s\"]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\"?"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group weekly non-major Rust crate updates into a single PR",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "rust non-major dependencies",
+      "groupSlug": "rust-non-major"
+    },
+    {
+      "description": "Group weekly non-major GitHub Actions updates into a single PR",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "github-actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "description": "Group weekly Docker toolchain image updates into a single PR",
+      "matchDatasources": [
+        "docker"
+      ],
+      "groupName": "docker toolchains",
+      "groupSlug": "docker-toolchains"
+    },
+    {
+      "description": "Tizen TV payloads target fixed .NET 6.0 / .NET Core 3.1 runtimes",
+      "matchManagers": [
+        "nuget"
+      ],
+      "enabled": false
+    }
   ]
 }
