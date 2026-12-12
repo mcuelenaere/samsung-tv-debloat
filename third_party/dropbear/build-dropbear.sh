@@ -3,9 +3,10 @@
 # Output: ./out/dropbear (next to this script)
 set -euo pipefail
 
-VERSION=2026.94
-TARBALL_SHA256=e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
-ALPINE_IMAGE=alpine:3.20
+VERSION=2026.95
+TARBALL_SHA256=931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36
+# renovate: datasource=docker depName=alpine
+ALPINE_IMAGE="alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 OUT_DIR=$SCRIPT_DIR/out
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dropbear-armv7.XXXXXX")

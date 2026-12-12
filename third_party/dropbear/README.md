@@ -1,7 +1,7 @@
 # Dropbear SSH on the Samsung TV
 
 Tested on the TV at `192.0.2.10`: Tizen 6.5.0, Linux 5.4.77, `armv7l`.
-The server is **dropbear 2026.94**, built as a statically linked ARMv7
+The server is **dropbear 2026.95**, built as a statically linked ARMv7
 multi-call binary. Root login uses public-key authentication only.
 
 This document covers the Dropbear build recipe and the technical reasons behind
@@ -81,12 +81,12 @@ cd third_party/dropbear
 ./build-dropbear.sh
 ```
 
-The script downloads and SHA-256-verifies the pinned 2026.94 source tarball,
-then builds inside `alpine:3.20` using `linux/arm/v7`:
+The script downloads and SHA-256-verifies the pinned 2026.95 source tarball,
+then builds inside `alpine:3.25` using `linux/arm/v7`:
 
 ```text
-https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.94.tar.bz2
-SHA-256: e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
+https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.95.tar.bz2
+SHA-256: 931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36
 ```
 
 Output:
