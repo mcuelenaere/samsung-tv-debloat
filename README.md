@@ -1,31 +1,31 @@
-# Samsung TV debloat & root suite
+# Samsung TV debloat & customization suite
 
-Roots a 2022 Samsung Tizen TV (PontusM: QN90B, S95B and siblings) from your
+Sets up a 2022 Samsung Tizen TV (PontusM: QN90B, S95B and siblings) from your
 computer in one command and installs a small suite of on-TV services:
 
 - **tv-blockd** turns off Samsung's ads, tracking, telemetry and firmware
   updates ([details](bins/tv-blockd/README.md)).
 - **tv-patchd** runs TizenTube (ad blocking, SponsorBlock, ...) inside the stock
   YouTube app ([details](bins/tv-patchd/README.md)).
-- **TV suite**, an app on the TV that manages installed packages, root
-  permission grants and SSH keys ([details](bins/tv-auth-ui/README.md)).
-- **SSH** as root on port 22 (Dropbear), with key-only login.
-- **tv-authd**, a root broker that asks you on screen before any app gets root
-  ([details](bins/tv-authd/README.md)).
+- **TV suite**, an app on the TV that manages installed packages, per-app
+  admin grants and SSH keys ([details](bins/tv-auth-ui/README.md)).
+- **SSH** on port 22 (Dropbear), with key-only login.
+- **tv-authd**, an authorization broker that asks you on screen before any app
+  may run commands as the system user ([details](bins/tv-authd/README.md)).
 
 Everything comes back by itself after a reboot.
 
 > [!WARNING]
-> This uses a kernel exploit to get root on your TV and changes how it boots.
-> There is no one-click uninstall, and a factory reset may not remove every
-> change. You use this at your own risk. Your warranty probably does not cover
-> the result.
+> This changes how your TV boots and relies on a device-specific access
+> technique. There is no one-click uninstall, and a factory reset may not
+> remove every change. You use this at your own risk. Your warranty probably
+> does not cover the result.
 
 ## Supported TVs
 
-Root only works on firmware the exploit has been checked against. One release
-bundle covers every build that `tv root --check` accepts; `tv setup` refuses
-the rest. Setup also only replaces Samsung's boot hook when it is
+This only works on firmware the toolchain has been checked against. One
+release bundle covers every build that `tv root --check` accepts; `tv setup`
+refuses the rest. Setup also only replaces Samsung's boot hook when it is
 byte-identical to the stock copy it was reviewed against, and fails closed
 otherwise.
 
@@ -108,7 +108,7 @@ Look at the `Compatibility:` line. `tv setup` only runs when it is `tested` or
 ./tv setup 192.168.1.50 --key ~/.ssh/id_ed25519.pub
 ```
 
-`--key` is optional. It authorizes that public key for root SSH. Setup takes
+`--key` is optional. It authorizes that public key for SSH login. Setup takes
 up to a few minutes and ends with `setup=ok`. Reboot the TV once afterwards:
 Samsung Home only adds **TV suite** to Apps after a restart. Re-running it is how you update.
 It leaves unchanged components alone and is meant to keep your settings, grants
@@ -143,7 +143,7 @@ through Developer Mode, so turn it back on when you need them.
 This removes every component in reverse install order. It also deletes the
 boot-time unit list and puts Samsung's original boot hook back. `tv setup`
 keeps a copy of that hook on the TV the first time it replaces it. Add
-`--purge` to also delete your settings, SSH keys and host key, root grants and
+`--purge` to also delete your settings, SSH keys and host key, app grants and
 the TV's own signing CA. Reboot the TV afterwards to clear what is still in
 memory.
 
@@ -184,8 +184,8 @@ bins/
   tv-bundle/        reproducible .tvpkg and setup-bundle builder
   tv-pkg/           on-TV component manager (implemented separately)
   tv-sdb/           standalone SDB CLI
-  tv-authd/         root broker daemon
-  tv-auth-cli/      tvauth-cli root-role client
+  tv-authd/         authorization broker daemon
+  tv-auth-cli/      tvauth-cli system-role client
   tv-auth-popupd/   persistent prompt/toast overlay
   tv-auth-ui/       org.tvauth.ui manager TPK
   tv-blockd/        hosts/telemetry/OTN blocker
@@ -207,8 +207,8 @@ research/
 rooting/            nested workspace, excluded from the main one
   bins/tv-root/     external `tv root`
   bins/tv-setup/    external `tv setup`
-  crates/tv-root/   FDET acquisition, compatibility and setup orchestration
-  payloads/fdet/    managed .NET FDET payload
+  crates/tv-root/   access and compatibility checks, bundle and setup orchestration
+  payloads/fdet/    managed .NET FDET helper assembly
   payloads/persistence/ AT-HUB hook and guarded persistence assets
   packages/         reviewed component package specs and fixed order
 scripts/
