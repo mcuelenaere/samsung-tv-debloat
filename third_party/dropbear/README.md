@@ -71,8 +71,8 @@ used by the current server. The active key file is `/opt/tv-sshd/authorized_keys
 
 Requirements on the host:
 
-- macOS with `curl`, `shasum`, `tar`, and `file`;
-- Docker Desktop with multi-platform/QEMU support.
+- macOS or Linux with `shasum` and `file`;
+- Docker with multi-platform/QEMU support.
 
 Run:
 
@@ -81,13 +81,11 @@ cd third_party/dropbear
 ./build-dropbear.sh
 ```
 
-The script downloads and SHA-256-verifies the pinned 2026.95 source tarball,
-then builds inside `alpine:3.25` using `linux/arm/v7`:
-
-```text
-https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.95.tar.bz2
-SHA-256: 931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36
-```
+The script fetches the commit-pinned `mkj/dropbear` release tag (`DROPBEAR_2026.95`,
+commit `c83774d6d8271172def0d430af521b4605133e0d`) and builds inside `alpine:3.25`
+using `linux/arm/v7`. Upstream's release tarballs are `git archive HEAD` of the
+tagged commit (including `./configure`), so pinning the commit SHA lets Renovate
+update the tag and commit digest together.
 
 Output:
 

@@ -62,3 +62,25 @@ jobs:
       # Every TV library function they import must exist on every Tizen
       # version under toolchain/sysroot/stubs/, and GLIBC imports must stay <= 2.30.
       - run: toolchain/sysroot/stubs/check.sh target/cross-gnueabi/armv7-unknown-linux-gnueabi/release/{tv-auth-ui,tv-auth-popupd,tv-blockd,tv-patchd}
+
+  # Verify the static ARMv7 Dropbear build whenever its recipe changes.
+  dropbear:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: changed
+        run: |
+          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- third_party/dropbear/build-dropbear.sh; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.run == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm
+      - if: steps.changed.outputs.run == 'true'
+        run: third_party/dropbear/build-dropbear.sh

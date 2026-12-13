@@ -18,6 +18,8 @@
       "before 6am on monday"
     ]
   },
+  "osvVulnerabilityAlerts": true,
+  "dependencyDashboardOSVVulnerabilitySummary": "all",
   "vulnerabilityAlerts": {
     "enabled": true,
     "schedule": [
@@ -35,8 +37,23 @@
         "/^bins/tv-authd/build-armv7\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[A-Z0-9_]+=\"?(?:[^\\s:\"]+):(?<currentValue>[^@\\s\"]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\"?"
-      ]
+        "# renovate: datasource=docker depName=(?<depName>\\S+)\\n[A-Z0-9_]+=\"?(?:[^\\s:\"]+):(?<currentValue>[^@\\s\"]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\"?"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Update commit-pinned Dropbear release tag in build-dropbear.sh",
+      "managerFilePatterns": [
+        "/^third_party/dropbear/build-dropbear\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-tags depName=(?<depName>\\S+)\\nDROPBEAR_COMMIT=(?<currentDigest>[a-f0-9]{40}) # DROPBEAR_(?<currentValue>\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^DROPBEAR_(?<version>\\d+\\.\\d+)$",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "# renovate: datasource=github-tags depName={{{depName}}}\nDROPBEAR_COMMIT={{{newDigest}}} # DROPBEAR_{{{newValue}}}"
     }
   ],
   "packageRules": [
