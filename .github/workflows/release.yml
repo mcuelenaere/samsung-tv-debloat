@@ -57,7 +57,7 @@ jobs:
           bins/tv-auth-ui/build-ui.sh --skip-build
 
       # Third-party static armv7 dropbear: ~5 min under QEMU. The script pins
-      # the version and tarball SHA256, so its hash is a sound cache key.
+      # the commit SHA and container image, so its hash is a sound cache key.
       - id: dropbear-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

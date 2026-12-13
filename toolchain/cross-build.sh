@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile workspace members for the TV in a pinned Rust 1.89 container.
+# Cross-compile workspace members for the TV in pinned Rust containers.
 #
 #   toolchain/cross-build.sh musl    build --locked --release -p tv-authd
 #   toolchain/cross-build.sh gnueabi build --locked --release -p tv-auth-ui
@@ -24,6 +24,14 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$ROOT/target"
 # Tizen version whose library interfaces the stubs reproduce.
 TV_STUBS=tizen-6.5
+
+# renovate: datasource=docker depName=rust
+MUSL_IMAGE="rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc"
+# Debian 11 (bullseye) is EOL and 1.98.0 is its final official Rust image.
+# Intentionally not Renovate-tracked: moving to bookworm risks importing
+# GLIBC_2.32+ symbols unsupported on Tizen 6.5 (glibc 2.30).
+GNUEABI_IMAGE="rust:1.98.0-slim-bullseye@sha256:1e4acf0228e68cd94b5ab7a5e0b1ab48963ed55117d0f3b785fc117ee32adef8"
+
 flavor=${1:?usage: cross-build.sh musl|gnueabi <cargo args...>}
 shift
 
@@ -32,7 +40,7 @@ musl)
     exec docker run --rm \
         -v "$ROOT:/src" -w /src \
         -e CARGO_TARGET_DIR=/src/target/cross-musl \
-        rust:1.89.0-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f0578bba4cfa285bfa37fe6 \
+        "$MUSL_IMAGE" \
         sh -eu -c '
             rustup target add armv7-unknown-linux-musleabihf >/dev/null
             rustc --version
@@ -49,7 +57,7 @@ gnueabi)
         -v "$ROOT:/src" -w /src \
         -v "$sysroot:/tv-sysroot:ro" \
         -e CARGO_TARGET_DIR=/src/target/cross-gnueabi \
-        rust:1.89.0-slim-bullseye@sha256:a7a758a6c8493b507a3d75fa4dc3f41e2902f8f2eeb124ae5527df3d625539e6 \
+        "$GNUEABI_IMAGE" \
         sh -eu -c '
             apt-get update >/dev/null
             apt-get install -y --no-install-recommends \

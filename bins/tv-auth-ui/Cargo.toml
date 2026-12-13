@@ -15,10 +15,10 @@ test = false
 path = "src/lib.rs"
 
 [dependencies]
-base64 = "0.23"
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
 tv-efl.workspace = true
 tv-tizen.workspace = true
 tv-proto.workspace = true

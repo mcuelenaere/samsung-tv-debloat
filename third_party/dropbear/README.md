@@ -1,7 +1,7 @@
 # Dropbear SSH on the Samsung TV
 
 Tested on the TV at `192.0.2.10`: Tizen 6.5.0, Linux 5.4.77, `armv7l`.
-The server is **dropbear 2026.94**, built as a statically linked ARMv7
+The server is **dropbear 2026.95**, built as a statically linked ARMv7
 multi-call binary. Root login uses public-key authentication only.
 
 This document covers the Dropbear build recipe and the technical reasons behind
@@ -71,8 +71,8 @@ used by the current server. The active key file is `/opt/tv-sshd/authorized_keys
 
 Requirements on the host:
 
-- macOS with `curl`, `shasum`, `tar`, and `file`;
-- Docker Desktop with multi-platform/QEMU support.
+- macOS or Linux with `shasum` and `file`;
+- Docker with multi-platform/QEMU support.
 
 Run:
 
@@ -81,13 +81,11 @@ cd third_party/dropbear
 ./build-dropbear.sh
 ```
 
-The script downloads and SHA-256-verifies the pinned 2026.94 source tarball,
-then builds inside `alpine:3.20` using `linux/arm/v7`:
-
-```text
-https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.94.tar.bz2
-SHA-256: e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
-```
+The script fetches the commit-pinned `mkj/dropbear` release tag (`DROPBEAR_2026.95`,
+commit `c83774d6d8271172def0d430af521b4605133e0d`) and builds inside `alpine:3.25`
+using `linux/arm/v7`. Upstream's release tarballs are `git archive HEAD` of the
+tagged commit (including `./configure`), so pinning the commit SHA lets Renovate
+update the tag and commit digest together.
 
 Output:
 

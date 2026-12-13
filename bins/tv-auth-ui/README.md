@@ -304,7 +304,7 @@ See `docs/tv-launcher-plan.md`.
 ```
 
 `build-ui.sh` runs `../../toolchain/cross-build.sh gnueabi`, which uses
-`rust:1.89.0-slim-bullseye@sha256:a7a758a6c8493b507a3d75fa4dc3f41e2902f8f2eeb124ae5527df3d625539e6`,
+`rust:1.98.0-slim-bullseye@sha256:1e4acf0228e68cd94b5ab7a5e0b1ab48963ed55117d0f3b785fc117ee32adef8`,
 target `armv7-unknown-linux-gnueabi`, and Debian's soft-float
 `arm-linux-gnueabi-gcc`. It links against the TV's seven direct EFL libraries
 (`capi-appfw-application`, `capi-ui-efl-util`, `efl-extension`, `elementary`,

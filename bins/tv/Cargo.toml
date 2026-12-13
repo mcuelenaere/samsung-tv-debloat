@@ -10,4 +10,4 @@ tv-sdb.workspace = true
 tv-ssh-key.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
