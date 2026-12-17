@@ -1,7 +1,7 @@
-# tvauth-cli (root-role client)
+# tvauth-cli (system-role client)
 
-A small static ARMv7 client for tv-authd's uid-0 role. A root shell
-on the TV runs as `System::Privileged`, so it may call `pkg.install`,
+A small static ARMv7 client for tv-authd's system role. A shell on the TV that
+runs as `System::Privileged` may call `pkg.install`,
 `pkg.uninstall`, and `pkg.list` without a prompt (and gets a `ui.notice` toast
 on success). This exists because the TV's shell tooling is gated by UEP:
 `node` refuses to run scripts from `/tmp`, and the VDFS in `/opt` rejects

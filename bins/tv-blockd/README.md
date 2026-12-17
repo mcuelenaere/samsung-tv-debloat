@@ -1,8 +1,8 @@
 # tv-blockd
 
-Root daemon that keeps Samsung's ads, tracking, telemetry and firmware updates
-switched off. It replaces Vetro's blocker; uninstall Vetro first, or the two
-fight over `/etc/hosts`.
+System service that keeps Samsung's ads, tracking, telemetry and firmware
+updates switched off. It replaces Vetro's blocker; uninstall Vetro first, or the
+two fight over `/etc/hosts`.
 
 Every 60 s, and right after each configuration change, it reconciles:
 

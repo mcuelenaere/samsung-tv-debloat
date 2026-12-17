@@ -1,10 +1,11 @@
-# tv-authd — root broker with approval UI
+# tv-authd — authorization broker with approval UI
 
-`tv-authd` runs as root, listens on a local Unix socket, identifies callers
-through `SO_PEERCRED`/`SO_PEERSEC`, and executes a shell command only after an
-exact package-level grant. M1 validated the headless broker. M2 added the
-interactive approval flow, persistent **Always allow** grants, and the managed
-.NET grant manager under `research/root-broker/ui/`. The live branch also has per-app
+`tv-authd` runs with system privileges, listens on a local Unix socket,
+identifies callers through `SO_PEERCRED`/`SO_PEERSEC`, and executes a shell
+command only after an exact package-level grant. M1 validated the headless
+broker. M2 added the interactive approval flow, persistent **Always allow**
+grants, and the managed .NET grant manager under `research/root-broker/ui/`.
+The live branch also has per-app
 execution toasts; M4 binds grants to the installed package signature and adds
 failure-path/probe coverage. Protocol v2 adds package management (see
 `../../docs/tv-authd-pkg-install-plan.md`): `pkg.install` with staging, manifest
