@@ -6,7 +6,7 @@ set -euo pipefail
 # renovate: datasource=github-tags depName=mkj/dropbear
 DROPBEAR_COMMIT=c83774d6d8271172def0d430af521b4605133e0d # DROPBEAR_2026.95
 # renovate: datasource=docker depName=alpine
-ALPINE_IMAGE="alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+ALPINE_IMAGE="alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 OUT_DIR=$SCRIPT_DIR/out
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/dropbear-armv7.XXXXXX")
