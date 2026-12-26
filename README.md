@@ -6,7 +6,7 @@ computer in one command and installs a small suite of on-TV services:
 - **tv-blockd** turns off Samsung's ads, tracking, telemetry and firmware
   updates ([details](bins/tv-blockd/README.md)).
 - **tv-patchd** runs TizenTube (ad blocking, SponsorBlock, ...) inside the stock
-  YouTube app ([details](bins/tv-patchd/README.md)).
+  YouTube app ([details](tweaks/youtube/README.md)).
 - **TV suite**, an app on the TV that manages installed packages, per-app
   admin grants and SSH keys ([details](bins/tv-auth-ui/README.md)).
 - **SSH** on port 22 (Dropbear), with key-only login.
@@ -189,12 +189,17 @@ bins/
   tv-auth-popupd/   persistent prompt/toast overlay
   tv-auth-ui/       org.tvauth.ui manager TPK
   tv-blockd/        hosts/telemetry/OTN blocker
-  tv-patchd/        TizenTube proxy
+  tv-patchd/        runs the tweaks
+tweaks/
+  youtube/          TizenTube in Samsung's YouTube
+  custom-home/      the Home key opens the suite's dock
 crates/
   tv-proto/         tv-authd wire protocol and clients
   tv-sdb/           native SDB transport
   tv-ssh-key/       OpenSSH public-key parser and fingerprints
   tv-efl/           EFL/Elementary/Ecore FFI (TV sysroot)
+  tv-tweak/         what a tweak is, and its switch
+  tv-mitm/          proxy that adds a script to an app's pages (TV sysroot)
   tv-tizen/         vconf, pkgmgr DB, app launch, libcurl (TV sysroot)
 third_party/
   dropbear/         third-party Dropbear build recipe

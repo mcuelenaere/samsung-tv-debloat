@@ -140,7 +140,8 @@ running, what the Home key opens), any daemon error, then sections:
   targeted ads**, **Turn off voice and Bixby**, under a warning that they outlive a reboot and TV suite;
   each subtitle starts with "Permanent" and says whether the app is
   disabled, running normally, or not on this TV;
-- **YouTube** (`tv-patchd`): **TizenTube** and **Update TizenTube**;
+- what tv-patchd's `status` lists, under the headings it gives: **YouTube** has
+  **TizenTube** and **Update TizenTube**;
 - **Home**: **Custom Home** (`custom_home`, tv-patchd; the Home key opens the
   dock below, or Samsung's Home again) and **Don't preload Samsung Home**
   (`home_preload`, tv-blockd; shown even when tv-patchd does not answer);

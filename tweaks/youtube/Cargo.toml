@@ -1,0 +1,18 @@
+[package]
+name = "tweak-youtube"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# The tests cover what links nothing from the TV.
+doctest = false
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tv-mitm.workspace = true
+tv-tizen.workspace = true
+tv-tweak.workspace = true

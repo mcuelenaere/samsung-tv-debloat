@@ -1,21 +1,22 @@
-//! The HTTP/1.1 half of the YouTube proxy: message heads, body framing, and
-//! the one page (`/tv`) that gets the TizenTube script tag.
+//! The HTTP/1.1 half of a proxy: message heads, body framing, and the pages
+//! of a [`Site`] that get a script tag.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 
-/// Where the proxy serves TizenTube, on the www.youtube.com origin.
-pub const SCRIPT_PATH: &str = "/tv-suite/tizentube.js";
+/// What to change on a site.
+pub struct Site {
+    /// Where the proxy serves the script, on the site's own origin.
+    pub script_path: &'static str,
+    /// Whether a request target is a page that gets the script.
+    pub is_page: fn(&str) -> bool,
+    /// Replaces the page's Content-Security-Policy.
+    pub csp: &'static str,
+}
+
 pub const MAX_PAGE: usize = 8 << 20;
 const MAX_HEAD: usize = 64 * 1024;
 /// Chunk-size and trailer lines.
 const MAX_LINE: u64 = 4096;
-
-/// Cobalt closes a page without a CSP header, so YouTube's is replaced by
-/// one that allows the injected script (as Vetro does).
-pub const CSP: &str = "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
-    img-src * data: blob:; media-src * data: blob:; \
-    script-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
-    style-src * data: blob: 'unsafe-inline'; connect-src *; font-src * data:";
 
 pub struct Script {
     pub version: String,
@@ -240,22 +241,17 @@ pub fn read_body(reader: &mut impl BufRead, body: Body, maximum: usize) -> io::R
     Ok(data)
 }
 
-/// YouTube's TV start page: `/tv`, `/tv?...` or `/tv#...`, not `/tv_config`.
-pub fn is_tv_page(target: &str) -> bool {
-    target == "/tv" || target.starts_with("/tv?") || target.starts_with("/tv#")
-}
-
-pub fn script_tag(version: &str) -> String {
+fn script_tag(path: &str, version: &str) -> String {
     let version: String = version
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
         .collect();
-    format!("<script src=\"{SCRIPT_PATH}?v={version}\"></script>")
+    format!("<script src=\"{path}?v={version}\"></script>")
 }
 
 /// The page without CSP `<meta>` tags and with `tag` before `</body>` (or at
 /// the end without one).
-pub fn rewrite_page(html: &str, tag: &str) -> String {
+fn rewrite_page(html: &str, tag: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() + tag.len());
     let mut at = 0;
@@ -286,10 +282,11 @@ fn respond(writer: &mut impl Write, status: &str, kind: &str, body: &[u8]) -> io
     writer.write_all(body)
 }
 
-/// Relay one decrypted connection from Cobalt to www.youtube.com, adding
-/// the script to the TV page and serving it at [`SCRIPT_PATH`]. The upstream
-/// connection is opened on the first request that needs it.
+/// Relay one decrypted connection from an app to `site`, adding the script
+/// to its pages and serving it at `site.script_path`. The upstream connection
+/// is opened on the first request that needs it.
 pub fn relay<C: Read + Write, U: Read + Write>(
+    site: &Site,
     client: C,
     mut connect: impl FnMut() -> io::Result<U>,
     script: Option<&Script>,
@@ -309,7 +306,7 @@ pub fn relay<C: Read + Write, U: Read + Write>(
             .to_owned();
         let request_framing = request_body(&request)?;
         let path = target.split(['?', '#']).next().unwrap_or_default();
-        if path == SCRIPT_PATH {
+        if path == site.script_path {
             copy_body(&mut client, &mut io::sink(), request_framing)?;
             match script {
                 Some(script) if method == "GET" => respond(
@@ -323,7 +320,7 @@ pub fn relay<C: Read + Write, U: Read + Write>(
             client.get_mut().flush()?;
             continue;
         }
-        let page = method == "GET" && is_tv_page(&target) && script.is_some();
+        let page = method == "GET" && (site.is_page)(&target) && script.is_some();
         if page {
             request.set("Accept-Encoding", "identity");
         }
@@ -359,7 +356,7 @@ pub fn relay<C: Read + Write, U: Read + Write>(
                 let body = read_body(up, framing, MAX_PAGE)?;
                 let rewritten = rewrite_page(
                     &String::from_utf8_lossy(&body),
-                    &script_tag(&script.version),
+                    &script_tag(site.script_path, &script.version),
                 );
                 for name in [
                     "content-security-policy",
@@ -370,7 +367,7 @@ pub fn relay<C: Read + Write, U: Read + Write>(
                 ] {
                     response.remove(name);
                 }
-                response.set("Content-Security-Policy", CSP);
+                response.set("Content-Security-Policy", site.csp);
                 response.set("Content-Length", &rewritten.len().to_string());
                 response.write_to(client.get_mut())?;
                 client.get_mut().write_all(rewritten.as_bytes())?;
@@ -394,6 +391,12 @@ mod tests {
     use std::cell::RefCell;
     use std::io::Cursor;
     use std::rc::Rc;
+
+    const SITE: Site = Site {
+        script_path: "/tv-suite/script.js",
+        is_page: |target| target.starts_with("/tv?"),
+        csp: "script-src *",
+    };
 
     struct Duplex {
         input: Cursor<Vec<u8>>,
@@ -429,7 +432,7 @@ mod tests {
     fn injects_into_the_tv_page_and_serves_the_script() {
         let (client, to_client) = duplex(
             "GET /tv?launch=menu HTTP/1.1\r\nHost: www.youtube.com\r\nAccept-Encoding: gzip, br\r\n\r\n\
-             GET /tv-suite/tizentube.js?v=1.0 HTTP/1.1\r\nHost: www.youtube.com\r\n\r\n\
+             GET /tv-suite/script.js?v=1.0 HTTP/1.1\r\nHost: www.youtube.com\r\n\r\n\
              POST /youtubei/v1/browse HTTP/1.1\r\nHost: www.youtube.com\r\nContent-Length: 2\r\n\r\n{}",
         );
         let page = "<html><head><META http-equiv=\"Content-Security-Policy\" content=\"x\"></head>\
@@ -444,10 +447,11 @@ mod tests {
         let mut upstream = Some(upstream);
         let script = Script {
             version: "1.0".into(),
-            body: b"tizentube()".to_vec(),
+            body: b"injected()".to_vec(),
         };
         let mut pages = 0;
         relay(
+            &SITE,
             client,
             || upstream.take().ok_or(io::ErrorKind::NotConnected.into()),
             Some(&script),
@@ -460,14 +464,14 @@ mod tests {
         assert!(sent.ends_with("Content-Length: 2\r\n\r\n{}"), "{sent}");
         let received = String::from_utf8(to_client.borrow().clone()).unwrap();
         let expected_page = "<html><head></head><body>hi\
-                             <script src=\"/tv-suite/tizentube.js?v=1.0\"></script></body></html>";
+                             <script src=\"/tv-suite/script.js?v=1.0\"></script></body></html>";
         assert!(received.contains(&format!("Content-Length: {}\r\n", expected_page.len())));
         assert!(received.contains(expected_page), "{received}");
-        assert!(received.contains(&format!("Content-Security-Policy: {CSP}\r\n")));
+        assert!(received.contains(&format!("Content-Security-Policy: {}\r\n", SITE.csp)));
         assert!(!received.to_lowercase().contains("alt-svc"));
         assert!(!received.contains("script-src 'self'"));
         assert!(
-            received.contains("content-length: 11\r\ncache-control: no-store\r\n\r\ntizentube()")
+            received.contains("content-length: 10\r\ncache-control: no-store\r\n\r\ninjected()")
         );
         assert!(received.ends_with("Content-Length: 4\r\n\r\n[42]"));
         assert_eq!(pages, 1);
@@ -487,6 +491,7 @@ mod tests {
             body: Vec::new(),
         };
         relay(
+            &SITE,
             client,
             || upstream.take().ok_or(io::ErrorKind::NotConnected.into()),
             Some(&script),
@@ -515,11 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn tv_page_matching() {
-        assert!(is_tv_page("/tv"));
-        assert!(is_tv_page("/tv?x=1"));
-        assert!(!is_tv_page("/tv_config"));
-        assert!(!is_tv_page("/tvx"));
+    fn page_without_a_body_gets_the_tag_at_the_end() {
         assert_eq!(rewrite_page("<p>no body", "<s>"), "<p>no body<s>");
     }
 }

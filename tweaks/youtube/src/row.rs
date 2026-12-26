@@ -6,7 +6,6 @@
 //! same on a Q80A). Samsung's own value is the `native.userdata` metadata in
 //! the package manifest, so restoring needs nothing saved.
 
-pub const DATABASE: &str = "/opt/dbspace/.webappservice.db";
 pub const WRAPPER: &str = "9Ur5IzDKqV.TizenYouTube";
 pub const MANIFEST: &str = "/opt/share/packages/9Ur5IzDKqV.xml";
 pub const SELECT: &str = "SELECT reserved_string_6 FROM widgetinfo WHERE tizen_id = ?1";

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "bins/*"]
+members = ["crates/*", "bins/*", "tweaks/*"]
 # `rooting/` is a nested workspace for privileged acquisition and setup work.
 # Research probes keep their own lockfiles and toolchains.
 exclude = ["research/root-broker", "rooting"]
@@ -10,6 +10,9 @@ default-members = [
     "crates/tv-proto",
     "crates/tv-sdb",
     "crates/tv-ssh-key",
+    "crates/tv-tweak",
+    "crates/tv-mitm",
+    "tweaks/youtube",
     "bins/tv",
     "bins/tv-bundle",
     "bins/tv-authd",
@@ -33,6 +36,10 @@ tv-efl = { path = "crates/tv-efl" }
 tv-tizen = { path = "crates/tv-tizen" }
 tv-sdb = { path = "crates/tv-sdb" }
 tv-ssh-key = { path = "crates/tv-ssh-key" }
+tv-tweak = { path = "crates/tv-tweak" }
+tv-mitm = { path = "crates/tv-mitm" }
+tweak-youtube = { path = "tweaks/youtube" }
+tweak-custom-home = { path = "tweaks/custom-home" }
 
 [profile.release]
 opt-level = "z"

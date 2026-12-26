@@ -475,16 +475,24 @@ name = "tv-efl"
 version = "0.1.0"
 
 [[package]]
+name = "tv-mitm"
+version = "0.1.0"
+dependencies = [
+ "tv-tizen",
+ "tv-tweak",
+]
+
+[[package]]
 name = "tv-patchd"
 version = "0.1.0"
 dependencies = [
- "base64",
  "libc",
- "serde",
  "serde_json",
- "sha2",
  "tv-proto",
  "tv-tizen",
+ "tv-tweak",
+ "tweak-custom-home",
+ "tweak-youtube",
 ]
 
 [[package]]
@@ -537,11 +545,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "tv-tweak"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tvauth-cli"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "tv-proto",
+]
+
+[[package]]
+name = "tweak-custom-home"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tv-tizen",
+ "tv-tweak",
+]
+
+[[package]]
+name = "tweak-youtube"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tv-mitm",
+ "tv-tizen",
+ "tv-tweak",
 ]
 
 [[package]]

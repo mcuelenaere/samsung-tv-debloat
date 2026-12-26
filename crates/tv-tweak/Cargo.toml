@@ -1,0 +1,10 @@
+[package]
+name = "tv-tweak"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# No TV libraries here: the tests run anywhere.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
