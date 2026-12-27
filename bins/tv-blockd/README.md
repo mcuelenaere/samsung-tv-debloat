@@ -106,7 +106,7 @@ Every 60 s, and right after each configuration change, it reconciles:
   app holds (`buxton2ctl set-write-priv`): webappservice (uid 5001,
   `System::Privileged`) then gets "Operation not permitted", root still
   writes. Buxton keeps that on disk, so it holds from the start of every
-  boot, before tv-blockd runs. As a safety net, every 2 s tv-blockd closes
+  boot, before tv-blockd runs. As a safety net, every 5 s tv-blockd closes
   any `PRELOADED` app process launched with
   `launch_mode=backgroundAtStartup` that amd reports in the background and
   that it never saw on screen; processes already running when it starts
