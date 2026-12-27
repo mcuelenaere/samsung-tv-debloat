@@ -186,6 +186,12 @@ pub fn npu_requests(text: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// The value in `buxton2ctl get` output: `[system] <key> = String: <value>`.
+pub fn buxton_string(text: &str) -> Option<&str> {
+    let (_, value) = text.split_once(" = String: ")?;
+    Some(value.trim_end_matches('\n'))
+}
+
 /// The privilege in `buxton2ctl get-write-priv` / `get-read-priv` output:
 /// `[system] <key> - Write: '<privilege>'`.
 pub fn buxton_privilege(text: &str) -> Option<&str> {
@@ -300,6 +306,11 @@ mod tests {
             Some("http://tizen.org/privilege/internal/default/public")
         );
         assert_eq!(buxton_privilege("Error: no such key\n"), None);
+        assert_eq!(
+            buxton_string("[system] db/was/preload_by_country = String: false\n"),
+            Some("false")
+        );
+        assert_eq!(buxton_string("[system] db/x = Int32: 1\n"), None);
     }
 
     #[test]

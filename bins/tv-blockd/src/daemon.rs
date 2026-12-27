@@ -42,12 +42,15 @@ const USERS_GID: u32 = 100;
 /// Samsung's app-list sync writes it back about a minute after boot and
 /// webappservice picks its preload list in the same instant, so pinning the
 /// value is not enough: its buxton write privilege is set to one no app
-/// holds (`LOCK_PRIVILEGE`; root still writes). That lives in buxton's
-/// database, so it holds from the start of every boot.
+/// holds (`LOCK_PRIVILEGE`; root still writes). A reboot resets the privilege
+/// but not the value, so tv-blockd sets it again when it starts.
 const PRELOAD_KEY: &str = "db/was/preload_by_country";
 const LOCK_PRIVILEGE: &str = "http://tizen.org/privilege/internal/tvsuite.locked";
-/// How often the value is re-pinned and preloaded apps are looked for.
-const PIN_TICK: Duration = Duration::from_secs(2);
+/// How often the redirects file is looked at.
+const REDIRECT_TICK: Duration = Duration::from_secs(2);
+/// How often preloaded apps are looked for. Reading every process's label
+/// takes about 14 ms on tv-bureau.
+const SCAN_TICK: Duration = Duration::from_secs(5);
 /// (package, app) that those two preload on tv-living (2026-11-29). Closed
 /// when `app_preload` is switched on, and whenever one is preloaded anyway
 /// and sits in the background without having been on screen.
@@ -553,18 +556,23 @@ fn run() -> io::Result<()> {
 
     daemon.reconcile();
     let mut next = Instant::now() + TICK;
+    let mut next_scan = Instant::now();
     loop {
-        let timeout = next.saturating_duration_since(Instant::now()).min(PIN_TICK);
-        if daemon.config.app_preload {
-            // Errors are logged by the next full pass, not every 2 s.
-            daemon.reconcile_preload(&mut Report::default());
-            daemon.close_preloads();
-        } else {
-            daemon.watching = false;
+        if Instant::now() >= next_scan {
+            if daemon.config.app_preload {
+                daemon.close_preloads();
+            } else {
+                daemon.watching = false;
+            }
+            if daemon.config.home_preload {
+                daemon.close_home();
+            }
+            next_scan = Instant::now() + SCAN_TICK;
         }
-        if daemon.config.home_preload {
-            daemon.close_home();
-        }
+        let timeout = next
+            .min(next_scan)
+            .saturating_duration_since(Instant::now())
+            .min(REDIRECT_TICK);
         if wait_readable(&listener, timeout) {
             if let Ok((stream, _)) = listener.accept() {
                 if let Err(error) = daemon.serve(stream) {
@@ -936,7 +944,10 @@ impl Daemon {
     /// on; otherwise puts back the value tv-blockd found.
     fn reconcile_preload(&mut self, report: &mut Report) {
         if !self.config.app_preload {
-            let Some(original) = self.changes.preload_by_country.take() else {
+            // Older versions recorded "" on Tizen 9, where vconf misread the
+            // key. Samsung's sync writes its own value once the lock is off.
+            let original = self.changes.preload_by_country.take();
+            let Some(original) = original.filter(|value| !value.is_empty()) else {
                 return;
             };
             match tv_tizen::vconf::set_str(PRELOAD_KEY, &original) {
@@ -951,7 +962,7 @@ impl Daemon {
             }
             return;
         }
-        match tv_tizen::vconf::get_str(PRELOAD_KEY) {
+        match buxton_str(PRELOAD_KEY) {
             Ok(value) if value == "false" => report.preload_by_country = Some(value),
             Ok(value) => {
                 if self.changes.preload_by_country.is_none() {
@@ -2153,6 +2164,19 @@ fn preloaded_processes() -> Vec<(i32, &'static str)> {
                 .then_some((pid, *app))
         })
         .collect()
+}
+
+/// A string setting. Not through `vconf_get_str`: on tv-bureau (Tizen 9) that
+/// returned "" for `PRELOAD_KEY` from boot until its value really changed.
+fn buxton_str(key: &str) -> Result<String, String> {
+    let output = Command::new("/usr/bin/buxton2ctl")
+        .args(["get", "system", key])
+        .output()
+        .map_err(|error| format!("buxton2ctl: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    sysinfo::buxton_string(&text)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("buxton2ctl get {key}: {}", text.trim()))
 }
 
 fn write_privilege(key: &str) -> Result<String, String> {
