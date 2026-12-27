@@ -18,7 +18,7 @@ crates/tv-root/        compatibility, injection/capture, FDET, bundle, setup
 payloads/fdet/         managed .NET 6 and .NET Core 3.1 FDET payload
 payloads/archive/      managed signed-archive launcher payload (model independent)
 payloads/setup/        thin on-TV setup driver
-payloads/persistence/  AT-HUB hook, guarded apply script, unit sources
+payloads/persistence/  AT-HUB hook and the Dropbear unit
 packages/              reviewed component specs and fixed order
 build-suite-bundle.sh  assemble component packages and the setup bundle
 docs/                  hardware-validation records and remaining checks

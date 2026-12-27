@@ -57,11 +57,7 @@ fn main() {
         ("setup-driver.sh", &bundle.manifest.driver.path),
         (
             "persistence/parseinfo.sh",
-            &bundle.manifest.persistence.hook.path,
-        ),
-        (
-            "persistence/tv-apply.sh",
-            &bundle.manifest.persistence.apply.path,
+            &bundle.manifest.persistence_hook.path,
         ),
     ] {
         let local = bundle.path(path).expect("bundle path");
@@ -71,10 +67,6 @@ fn main() {
         bundle.root().join("setup-manifest.json"),
         format!("{staging}/setup-manifest.json"),
     );
-    for unit in &bundle.manifest.persistence.units {
-        let local = bundle.path(&unit.path).expect("unit path");
-        push(local, format!("{staging}/{}", unit.path));
-    }
     for package in &bundle.manifest.packages {
         let local = bundle.path(&package.path).expect("package path");
         push(local, format!("{staging}/{}", package.path));

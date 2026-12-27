@@ -2,10 +2,9 @@
 
 *Target: S95B/PontusM, Tizen 6.5, build `T-PTMDEUC-REL-202602250226`.*
 
-`tv setup` applies this hook on the TV through the thin setup driver and
-`tv-apply.sh`; it does not use host SSH. `deploy.sh` remains the manual guarded
-install/rollback tool for an operator with an authorized root SSH session and
-off-device snapshots.
+`tv setup` installs this hook on the TV through the thin setup driver; it does
+not use host SSH. The units in `/opt/tv-units` belong to their packages, which
+`tv-pkg` installs, updates and removes.
 
 ## Purpose
 
@@ -149,9 +148,15 @@ regular file inside the root-only `0700` unit directory. When present, the hook
 still performs the stock `target_version` write, logs
 `optional services disabled`, and exits before staging or starting any service.
 It never stops services that are already running; the effect begins on the next
-boot. Use the guarded commands below rather than creating the file by hand.
-`disable` refuses if the live hook does not contain the stop check, and `check`
-reports `stop_control=not-in-live-hook` in that state.
+boot:
+
+```sh
+ssh root@<tv> 'umask 077; : > /opt/tv-units/disabled'   # off from the next boot
+ssh root@<tv> 'rm -f /opt/tv-units/disabled'            # on again
+```
+
+`dropbear.service` is one of the services it suppresses: after that boot there
+is no SSH to remove the file with, so use `tv setup` or another root route.
 
 ## Live validation
 
@@ -175,12 +180,6 @@ recorded `start units rc=0`, Dropbear and `tv-authd` were automatically active
 from `/opt/tv-units`, and the broker recreated its socket with empty grants.
 The updated root-only Dropbear source path was used successfully.
 
-The guarded deployment preflight was run read-only on 2026-11-11 against the
-same TV. It accepted the exact build, known previous hook, all five unit files,
-and reported the new stop file absent. The new hook/stop-file changes have not
-yet been installed or cold-boot tested; the existing deployed hook remains the
-last cold-boot-validated state until that run is done.
-
 Note: `systemctl reboot` fails on this firmware with
 `Unit reboot.target not found`; `/usr/sbin/reboot` works.
 
@@ -190,81 +189,18 @@ Note: `systemctl reboot` fails on this firmware with
 |---|---|---|
 | `parseinfo.sh` | `/opt/etc/parseinfo.sh` | Dynamic boot hook with the stop-file check |
 | `dropbear.service` | `/opt/tv-units/dropbear.service` | Dropbear from root-only source |
-| `deploy.sh` | host | Guarded check, install, rollback, disable, and enable |
-| `tv-apply.sh` | `sh -s` on the TV | Exact-build, hash-guarded atomic file replacement |
-| `~/.local/state/neon-lagoon/persistence-backups/<timestamp>-<hash>/` | host only | Private pre-deployment snapshot; override with `PERSISTENCE_BACKUP_ROOT` |
 
 The broker, popup, blocker, and proxy units remain with their packages under
-`bins/*/systemd/`; the deployment flow includes those source files directly.
+`bins/*/systemd/`.
 
-## Guarded deployment and recovery
+## Installing and removing the hook
 
-`deploy.sh` refuses to guess its target: set `TV_HOST` to the root SSH endpoint.
-It also requires an operator-held, byte-exact pristine vendor hook for every
-upgrade where the live hook is no longer pristine:
-
-```sh
-export TV_HOST=root@tv-living.home
-export PRISTINE_HOOK=/secure/off-box/parseinfo.sh.original
-
-./deploy.sh check "$PRISTINE_HOOK"
-./deploy.sh install "$PRISTINE_HOOK"
-```
-
-The pristine file is not stored in this repository. It must be a regular
-805-byte file with SHA-256
-`c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61`.
-If the live hook is already pristine, `install` can snapshot it and does not
-need an external copy.
-
-`install` performs these steps:
-
-1. validates the exact S95B build, UID 0, all five unit sources, the live hook
-   metadata (`root:root`, `0755`, SMACK `_`), the unit directory
-   (`root:root`, `0700`, `System::Shared`), unit ownership/mode/label, and the
-   stop file if present;
-2. accepts only the known pristine hook, the known previous hardening hook, or
-   the exact source target hash;
-3. writes a private off-device snapshot containing the previous hook, pristine
-   hook, all five previous unit files, and a hash manifest;
-4. creates a root-only `/opt/tv-deploy/<id>` staging directory and uploads the
-   hook and units there;
-5. rechecks every live hash and metadata immediately before mutation, verifies
-   the staged hashes, atomically replaces the units first and the hook last,
-   then verifies the result;
-6. restores the previous files from its private transaction copy if an ordinary
-   failure occurs after mutation begins.
-
-The snapshot is deliberately outside the TV and, by default, outside the Git
-checkout because it contains Samsung's writable vendor script. A path supplied
-through `PERSISTENCE_BACKUP_ROOT` inside the repository is ignored by Git, but
-`git clean -xdf` would still remove it. Keep the snapshot private and backed up.
-
-Stop and resume optional services for the next boot:
-
-```sh
-./deploy.sh disable
-./deploy.sh enable
-```
-
-Rollback restores every file in a snapshot, not just the hook:
-
-```sh
-./deploy.sh rollback \
-  "$HOME/.local/state/neon-lagoon/persistence-backups/<timestamp>-<hash>"
-```
-
-The rollback accepts only the exact hook and unit hashes recorded as installed
-by that snapshot. It refuses an unknown newer hook. Running services are not
-stopped over the current Dropbear session: stopping the unit would tear down
-its cgroup and the SSH session. Reboot after the restore to leave the previous
-set stopped. All five units are covered:
-`dropbear.service`, `tv-authd.service`, `tv-auth-popupd.service`,
-`tv-blockd.service`, and `tv-patchd.service`.
-
-Do not remove the root-only Dropbear copy while its unit is active. Keep an
-alternate recovery channel and the snapshot available until the cold boot is
-verified.
+`tv setup` installs the hook last, after every package. It replaces only
+Samsung's original (SHA-256
+`c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61`) or the
+suite's own hook, and refuses any other file. The original is kept next to the
+hook as `parseinfo.sh.tv-suite-original`; `tv uninstall` puts it back.
+For a TV set up before that copy was kept, pass `--original-hook <file>`.
 
 ## Caveats
 
