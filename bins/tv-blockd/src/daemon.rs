@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +14,7 @@ use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
-use tv_tizen::peer::wait_readable;
+use tv_tizen::peer::{listen, wait_readable};
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -35,7 +35,6 @@ const MAX_LIST_BYTES: usize = 16 << 20;
 
 const UI_LABEL: &str = "User::Pkg::org.tvauth.ui";
 const UI_UID: u32 = 5001;
-const USERS_GID: u32 = 100;
 
 /// webappservice (YouTube, Prime Video, Apple TV, ...) and pvodservice
 /// (Netflix) skip their boot and power-on preloads while this is "false".
@@ -542,11 +541,7 @@ fn run() -> io::Result<()> {
         home_pids: Default::default(),
     };
 
-    let _ = fs::remove_file(SOCKET);
-    let listener = UnixListener::bind(SOCKET)?;
-    fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o660))?;
-    let path = CString::new(SOCKET).unwrap();
-    unsafe { libc::chown(path.as_ptr(), 0, USERS_GID) };
+    let listener = listen(SOCKET)?;
     log("started");
     if Path::new(GPU_USAGE).exists() {
         std::thread::spawn(gpu_sampler);

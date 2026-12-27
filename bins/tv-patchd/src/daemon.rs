@@ -1,13 +1,12 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use tv_tizen::peer::wait_readable;
+use tv_tizen::peer::{listen, wait_readable};
 use tv_tweak::{load_json, log, save_json, Switches, Tweak, STATE};
 
 /// Each tweak's id and whether it is on.
@@ -20,7 +19,6 @@ const SOCKET: &str = "/run/tv-suite/patchd.sock";
 
 const UI_LABEL: &str = "User::Pkg::org.tvauth.ui";
 const UI_UID: u32 = 5001;
-const USERS_GID: u32 = 100;
 
 const TICK: Duration = Duration::from_secs(60);
 
@@ -66,11 +64,7 @@ fn run(tweaks: Tweaks) -> io::Result<()> {
     fs::create_dir_all(STATE)?;
     fs::set_permissions(STATE, fs::Permissions::from_mode(0o700))?;
     let mut switches = Switches::new(tweaks()?, &load_json(CONFIG));
-    let _ = fs::remove_file(SOCKET);
-    let listener = UnixListener::bind(SOCKET)?;
-    fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o660))?;
-    let path = CString::new(SOCKET).unwrap();
-    unsafe { libc::chown(path.as_ptr(), 0, USERS_GID) };
+    let listener = listen(SOCKET)?;
     log("started");
 
     switches.reconcile();

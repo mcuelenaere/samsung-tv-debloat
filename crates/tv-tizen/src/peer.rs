@@ -2,10 +2,21 @@
 // ponytail: tv-authd has its own rustix-based copy; it is a static musl
 // binary and does not link tv-tizen.
 
+use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
+
+/// A socket at `path` that only root and the `users` group (100) can open.
+pub fn listen(path: &str) -> io::Result<UnixListener> {
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    let _ = chown(path, Some(0), Some(100));
+    Ok(listener)
+}
 
 /// Whether a client connected before `timeout`.
 pub fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
