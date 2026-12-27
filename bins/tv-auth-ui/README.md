@@ -115,7 +115,7 @@ Who can get root on the TV, top to bottom:
 - **SSH** and **Developer access**, from tv-authd (`access.status`, polled
   every 3 s while the tab is open; changes with `access.set` and
   `access.ssh_remove`): the SSH switch, each key with its fingerprint and
-  **Remove**, and the `tv-sdb push` command for adding one, with the TV's own
+  **Remove**, and the `tv sdb push` command for adding one, with the TV's own
   address (the source address of its default route; tv-authd's popup then
   asks); the SDB switch and, while SDB is on, **Host**: the one address
   Samsung's developer mode lets connect, edited with the TV keyboard;

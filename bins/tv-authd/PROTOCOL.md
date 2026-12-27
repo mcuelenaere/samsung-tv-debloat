@@ -592,7 +592,7 @@ brings SSH and SDB back. Errors: `access_unavailable`, `invalid_host`,
 `keys_save_failed`.
 
 Keys are added only through a prompt. The daemon looks for `key_drop` every
-2 s (where `tv-sdb push` can write; the folder is world-writable), opens it
+2 s (where `tv sdb push` can write; the folder is world-writable), opens it
 without following symlinks, accepts a regular file under 16 KiB with at least
 one public key, and queues a `ui.prompt` with `kind: "ssh_key"`, label and
 package `sdb-push`, and `command` listing the keys as `type fingerprint
