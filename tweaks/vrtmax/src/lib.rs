@@ -10,6 +10,8 @@ pub static APP: tv_mitm::webapp::WebApp = tv_mitm::webapp::WebApp {
     host: "samsung-tv.vrt.be",
     address: "127.0.0.3",
     ca: "tv-suite VRT MAX CA",
+    also_trust: None,
+    site: tv_mitm::webapp::SITE,
     script: include_bytes!("vrtmax.js"),
     title: "Skip pre-rolls",
     subtitle: "No ads or opening clip before a programme in the VRT MAX app",

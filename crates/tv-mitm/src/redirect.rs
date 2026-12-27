@@ -1,4 +1,4 @@
-//! Points a host name at a listener of ours, for apps that take no proxy.
+//! Points a host name at a listener of ours, for the whole TV.
 //! tv-blockd is the only writer of `/etc/hosts`; every 2 s it adds what is in
 //! [`FILE`]. tv-patchd's unit removes that file however tv-patchd ends, so an
 //! app then reaches the real site again.

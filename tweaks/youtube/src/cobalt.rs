@@ -1,174 +1,203 @@
-//! Recognising a YouTube that started without our flags.
-//!
-//! Samsung removes the YouTube wrapper from its app list at every boot, so
-//! the row that carries Cobalt's flags cannot be patched for a while after
-//! power-on. A YouTube started in that window (the remote's key, voice) runs
-//! with Samsung's flags until it is closed; Vetro's plugin 0.4.2 restarts it
-//! once the row is patched, and so does tv-patchd. This is how the running
-//! process is recognised, from `/proc/<pid>/cmdline` (NUL-separated, read as
-//! root) rather than from `pgrep`.
-//!
-//! The flags are not plain arguments there. AUL passes the launch bundle as
-//! argument pairs, each key followed by its entry base64-encoded, so the
-//! flags sit in the entry after `USERDATA` (seen on an S95B, 2026-11-29).
+//! Has Samsung's YouTube trust our CA. It is Cobalt, which has a folder of
+//! CAs of its own. Cobalt also updates itself: each version it downloaded is
+//! in the owner's home, and it starts the newest one that works, or the one
+//! that is part of the TV. So all of them get the CA.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
-/// The Cobalt launcher the wrapper `9Ur5IzDKqV.TizenYouTube` starts.
-const LAUNCHER: &str = "com.samsung.tv.cobalt/bin/cobalt_launcher";
-/// Samsung's DIAL name for YouTube; another Cobalt app uses another one
-/// (`YouTubeTV`, `YouTubeKids`), so it is compared whole.
-const DIAL: &str = "--dial_name=YouTube";
+/// The app, for `app_launcher`.
+pub const APP: &str = "com.samsung.tv.cobalt-yt";
+/// Name of the CA. Cobalt finds a CA by its file name, a hash of this
+/// (`openssl x509 -subject_hash`).
+pub const CA: &str = "tv-suite YouTube CA";
+const CA_FILE: &str = "533a4fb5.0";
+/// A version's CAs, and its code.
+const CERTIFICATES: &str = "content/ssl/certs";
 
-/// Whether this command line is Cobalt's launcher for Samsung's YouTube with
-/// no `--content` folder at all, i.e. it started with Samsung's flags alone.
-///
-/// Anything else is left alone: another app, another Cobalt app, an
-/// unreadable or empty command line, and any Cobalt with a content folder —
-/// ours, or one someone chose on purpose (Vetro's, TizenTube Standalone's).
-pub fn unpatched(cmdline: &[u8]) -> bool {
-    let args: Vec<&[u8]> = cmdline.split(|byte| *byte == 0).collect();
-    // argv[0], so a shell whose command line names the launcher is not it.
-    if !args
-        .first()
-        .is_some_and(|program| program.ends_with(LAUNCHER.as_bytes()))
-    {
-        return false;
-    }
-    let Some(flags) = userdata(&args) else {
-        return false;
-    };
-    let words: Vec<&str> = flags.split_whitespace().collect();
-    words.contains(&DIAL) && !words.iter().any(|word| word.starts_with("--content="))
+/// Versions in `data` that are unpacked far enough to have CAs.
+fn downloaded(data: &Path) -> Vec<PathBuf> {
+    fs::read_dir(data)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let number = name.to_str().and_then(|n| n.strip_prefix("installation_"));
+            number.is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .map(|entry| entry.path())
+        .filter(|version| version.join(CERTIFICATES).is_dir())
+        .collect()
 }
 
-/// The `USERDATA` value from the launch bundle: the argument after the key,
-/// base64 of `u32 size, u32 type, u32 key length, key NUL, u32 value length,
-/// value NUL` (little-endian).
-fn userdata(args: &[&[u8]]) -> Option<String> {
-    let at = args.iter().position(|arg| *arg == b"USERDATA")?;
-    let entry = STANDARD.decode(args.get(at + 1)?).ok()?;
-    let length = |at: usize| -> Option<usize> {
-        Some(u32::from_le_bytes(entry.get(at..at + 4)?.try_into().ok()?) as usize)
-    };
-    let value_at = 12usize.checked_add(length(8)?)?;
-    let start = value_at.checked_add(4)?;
-    let value = entry.get(start..start.checked_add(length(value_at)?)?)?;
-    Some(
-        String::from_utf8_lossy(value)
-            .trim_end_matches('\0')
-            .to_owned(),
-    )
+/// Whether `version` has this CA, or has none of ours.
+fn done(version: &Path, pem: Option<&str>) -> bool {
+    let file = fs::read(version.join(CERTIFICATES).join(CA_FILE)).ok();
+    file.as_deref() == pem.map(str::as_bytes)
+}
+
+/// Puts the CA in every downloaded version, or takes it out.
+fn place(data: &Path, pem: Option<&str>) -> io::Result<()> {
+    for version in downloaded(data) {
+        if done(&version, pem) {
+            continue;
+        }
+        let file = version.join(CERTIFICATES).join(CA_FILE);
+        match pem {
+            Some(pem) => fs::write(file, pem)?,
+            None => fs::remove_file(file)?,
+        }
+    }
+    Ok(())
+}
+
+fn pem(der: &[u8]) -> String {
+    let mut text = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in STANDARD.encode(der).as_bytes().chunks(64) {
+        text.extend(line.iter().map(|byte| char::from(*byte)));
+        text.push('\n');
+    }
+    text + "-----END CERTIFICATE-----\n"
+}
+
+// Links the TV's libraries, so the tests leave it out.
+#[cfg(all(target_os = "linux", not(test)))]
+pub use tv::{run_if_child, trust};
+
+#[cfg(all(target_os = "linux", not(test)))]
+mod tv {
+    use super::*;
+    use std::process::Command;
+    use tv_tweak::{log, run};
+
+    const DATA: &str = "/opt/usr/home/owner/apps_rw/com.samsung.tv.cobalt/data";
+    const LABEL: &str = "User::Pkg::com.samsung.tv.cobalt";
+    const BUILT_IN: &str = "/usr/apps/com.samsung.tv.cobalt/content/app/cobalt";
+    /// PID 1's mount namespace, which app namespaces follow.
+    const ROOT: &str = "/proc/1/root";
+    const CHILD: &str = "cobalt-trust";
+
+    /// The TV's own version is on a read-only disk: a copy of its CAs with
+    /// ours added is mounted over them, until the next boot.
+    const MOUNT: &str = r#"set -e
+umask 022
+copy=/run/tv-suite/cobalt-certs
+if [ -z "$pem" ]; then
+  nsenter -t 1 -m umount -l "$certs"
+  rm -rf "$copy"
+  exit 0
+fi
+[ -e "$root$certs/$file" ] || { rm -rf "$copy"; mkdir "$copy"; cp "$certs"/* "$copy"; }
+printf '%s' "$pem" > "$copy/$file"
+chsmack -a _ "$copy" "$copy"/*
+[ -e "$root$certs/$file" ] || nsenter -t 1 -m mount --bind "$copy" "$certs"
+"#;
+
+    /// [`tv_mitm::webapp::WebApp::also_trust`].
+    pub fn trust(der: Option<&str>) -> Result<(), String> {
+        let built_in = PathBuf::from(format!("{ROOT}{BUILT_IN}"));
+        if der.is_some() && !built_in.join(CERTIFICATES).is_dir() {
+            return Err(format!("{BUILT_IN} is not there"));
+        }
+        let ca = der.map(fs::read).transpose();
+        let pem = ca.map_err(|error| error.to_string())?.map(|ca| pem(&ca));
+        let pem = pem.as_deref();
+        let mut changed = downloaded(Path::new(DATA));
+        changed.retain(|version| !done(version, pem));
+        if !changed.is_empty() {
+            let program = std::env::current_exe().map_err(|error| error.to_string())?;
+            run(Command::new(program).arg(CHILD).args(der))?;
+        }
+        if !done(&built_in, pem) {
+            run(Command::new("/bin/sh").args(["-c", MOUNT]).envs([
+                ("root", ROOT),
+                ("certs", &format!("{BUILT_IN}/{CERTIFICATES}")),
+                ("file", CA_FILE),
+                ("pem", pem.unwrap_or_default()),
+            ]))?;
+            changed.push(BUILT_IN.into());
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        log(&format!("Cobalt's CAs changed in {changed:?}"));
+        // It read its CAs when it started, so it would now refuse our
+        // certificate. An update it just downloaded is not in use yet.
+        if pem.is_some() && changed.iter().any(|version| in_use(version)) {
+            log("closing YouTube: it started without our CA");
+            let _ = Command::new("/usr/bin/app_launcher")
+                .args(["-t", APP, "-u", "5001"])
+                .output();
+        }
+        Ok(())
+    }
+
+    /// Whether a process runs this version: Cobalt's loader keeps its library
+    /// open (it does not map it).
+    fn in_use(version: &Path) -> bool {
+        let library = version.join("lib/libcobalt.so");
+        let entries = |path: PathBuf| fs::read_dir(path).into_iter().flatten().flatten();
+        entries("/proc".into())
+            .flat_map(|process| entries(process.path().join("fd")))
+            .any(|file| fs::read_link(file.path()).is_ok_and(|target| target == library))
+    }
+
+    /// First thing in tv-patchd's `main`: when this process is the one
+    /// [`trust`] started, do its work as YouTube's user and exit.
+    pub fn run_if_child() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let der = match args.as_slice() {
+            [child] if child == CHILD => None,
+            [child, der] if child == CHILD => Some(der),
+            _ => return,
+        };
+        let result = der.map(fs::read).transpose().and_then(|ca| {
+            tv_mitm::trust::become_owner(LABEL)?;
+            place(Path::new(DATA), ca.map(|ca| pem(&ca)).as_deref())
+        });
+        if let Err(error) = result {
+            eprintln!("{CHILD}: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const LAUNCHER_PATH: &str = "/usr/apps/com.samsung.tv.cobalt/bin/cobalt_launcher";
-    /// `USERDATA` entries read from tv-living's `/proc` on 2026-11-29: a
-    /// YouTube started with Samsung's flags, and one started with ours.
-    const STOCK_ENTRY: &str = "cwAAAAEEAAAJAAAAVVNFUkRBVEEAWgAAACAtLWJhc2VfdXJsPWh0dHBzOi8vd3d3LnlvdXR1YmUuY29tL3R2IC0tZGlhbF9uYW1lPVlvdVR1YmUgLS11c2VfZWRlbiAtLXN0YXJ0X2ZyYWc9I3N0YXJ0AA==";
-    const PATCHED_ENTRY: &str = "lQAAAAEEAAAJAAAAVVNFUkRBVEEAfAAAAC0tZGlhbF9uYW1lPVlvdVR1YmUgLS11c2VfZWRlbiAtLXN0YXJ0X2ZyYWc9I3N0YXJ0IC0tcHJveHk9MTI3LjAuMC4yOjgxMDIsZGlyZWN0Oi8vIC0tY29udGVudD0vb3B0L3Vzci9ob21lL293bmVyL3NoYXJlL3R2cwA=";
-
-    /// A bundle entry as AUL encodes it.
-    fn entry(flags: &str) -> String {
-        let key = b"USERDATA\0";
-        let value = format!("{flags}\0");
-        let mut bytes = Vec::new();
-        let size = 16 + key.len() + value.len();
-        for number in [size, 0x0401, key.len()] {
-            bytes.extend_from_slice(&(number as u32).to_le_bytes());
+    #[test]
+    fn places_and_removes_the_ca_in_downloaded_versions() {
+        let data = std::env::temp_dir().join(format!("cobalt-{}", std::process::id()));
+        for folder in ["installation_1", "installation_2", "installation_x", "icu"] {
+            fs::create_dir_all(data.join(folder).join(CERTIFICATES)).unwrap();
         }
-        bytes.extend_from_slice(key);
-        bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(value.as_bytes());
-        STANDARD.encode(bytes)
-    }
+        fs::create_dir_all(data.join("installation_3")).unwrap(); // half unpacked
+        fs::write(data.join("installation_store_x.pb"), "").unwrap();
+        let mut versions = downloaded(&data);
+        versions.sort();
+        let expected = ["installation_1", "installation_2"].map(|name| data.join(name));
+        assert_eq!(versions, expected);
+        let all = |pem| downloaded(&data).iter().all(|version| done(version, pem));
 
-    /// `/proc/<pid>/cmdline` of the launcher: NUL after every argument, the
-    /// bundle as key/value pairs around `USERDATA`.
-    fn cmdline(program: &str, userdata: &str) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for arg in [
-            program,
-            "`zaybxcwdveuftgsh`",
-            "__AUL_STARTTIME__",
-            "MAAAAAEEAAASAAAAX19BVUxfU1RBUlRUSU1FX18ADgAAADg4Ny84MzgxNDMyOTYA",
-            "USERDATA",
-            userdata,
-            "__APP_SVC_PKG_NAME__",
-            "PgAAAAEEAAAVAAAAX19BUFBfU1ZDX1BLR19OQU1FX18AGQAAAGNvbS5zYW1zdW5nLnR2LmNvYmFsdC15dAA=",
-        ] {
-            bytes.extend_from_slice(arg.as_bytes());
-            bytes.push(0);
+        for ca in [Some("old"), Some("new"), None, None] {
+            place(&data, ca).unwrap();
+            assert!(all(ca), "{ca:?}");
         }
-        bytes
+        assert!(!all(Some("new")));
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]
-    fn reads_the_flags_from_the_bundle() {
-        let args = |line: &[u8]| -> Option<String> {
-            userdata(&line.split(|byte| *byte == 0).collect::<Vec<_>>())
-        };
-        assert_eq!(
-            args(&cmdline(LAUNCHER_PATH, STOCK_ENTRY)).as_deref(),
-            Some(" --base_url=https://www.youtube.com/tv --dial_name=YouTube --use_eden --start_frag=#start")
-        );
-        // The test encoder matches what the TV wrote.
-        assert_eq!(
-            entry(&args(&cmdline(LAUNCHER_PATH, PATCHED_ENTRY)).unwrap()),
-            PATCHED_ENTRY
-        );
-    }
-
-    #[test]
-    fn spots_an_unpatched_youtube() {
-        assert!(unpatched(&cmdline(LAUNCHER_PATH, STOCK_ENTRY)));
-        assert!(unpatched(&cmdline(
-            LAUNCHER_PATH,
-            &entry("--dial_name=YouTube --use_eden")
-        )));
-    }
-
-    #[test]
-    fn leaves_anything_else_alone() {
-        // Already patched.
-        assert!(!unpatched(&cmdline(LAUNCHER_PATH, PATCHED_ENTRY)));
-        // Someone else's content folder, chosen on purpose.
-        assert!(!unpatched(&cmdline(
-            LAUNCHER_PATH,
-            &entry("--dial_name=YouTube --content=/opt/usr/home/owner/share/vyt")
-        )));
-        // Other Cobalt apps, including ones whose DIAL name starts with ours.
-        for flags in [
-            "--dial_name=Netflix",
-            "--base_url=https://tv.youtube.com/ --dial_name=YouTubeTV",
-            "--dial_name=YouTubeKids",
-        ] {
-            assert!(
-                !unpatched(&cmdline(LAUNCHER_PATH, &entry(flags))),
-                "{flags}"
-            );
-        }
-        // Not the Cobalt launcher, though its command line names it (a shell).
-        assert!(!unpatched(&cmdline("bash", STOCK_ENTRY)));
-        let mut shell = cmdline("bash", STOCK_ENTRY);
-        shell.extend_from_slice(LAUNCHER_PATH.as_bytes());
-        assert!(!unpatched(&shell));
-        // Flags as plain words are not where AUL puts them.
-        assert!(!unpatched(
-            format!("{LAUNCHER_PATH}\0--dial_name=YouTube\0").as_bytes()
-        ));
-        // Empty, truncated or garbage bundles.
-        assert!(!unpatched(b""));
-        assert!(!unpatched(b"\0\0\0"));
-        assert!(!unpatched(format!("{LAUNCHER_PATH}\0").as_bytes()));
-        assert!(!unpatched(
-            format!("{LAUNCHER_PATH}\0USERDATA\0").as_bytes()
-        ));
-        assert!(!unpatched(&cmdline(LAUNCHER_PATH, "not base64!")));
-        assert!(!unpatched(&cmdline(LAUNCHER_PATH, "/////w==")));
-        assert!(!unpatched(&cmdline(LAUNCHER_PATH, &STOCK_ENTRY[..40])));
+    fn writes_pem_like_openssl() {
+        let text = pem(&[0; 49]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "A".repeat(64));
+        assert_eq!(lines[2], "AA==");
+        assert_eq!((lines.len(), text.ends_with("-----\n")), (4, true));
     }
 }

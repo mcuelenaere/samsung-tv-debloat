@@ -2,8 +2,8 @@
 //! connections, TLS with a certificate of ours towards the app and the TV's
 //! verifying TLS towards the site, and a script added to the site's pages.
 //!
-//! An app gets here through its own proxy setting, or through [`redirect`]
-//! and `trust`; `webapp` does all of that for apps that are only a page.
+//! An app gets here through [`redirect`] and `trust`; `webapp` puts it all
+//! together (see the README).
 
 pub mod dns;
 pub mod http;

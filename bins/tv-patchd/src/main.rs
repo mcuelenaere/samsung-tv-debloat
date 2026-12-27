@@ -24,6 +24,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         tv_mitm::trust::run_if_child();
+        tweak_youtube::cobalt::run_if_child();
         daemon::main(tweaks);
     }
     #[cfg(not(target_os = "linux"))]
