@@ -3,8 +3,8 @@
 //!
 //! Every minute (and after each change) it reconciles:
 //! - **hosts**: writes `/run/tv-suite/hosts` (the TV's own entries plus
-//!   `0.0.0.0`/`::` lines) and bind-mounts it over `/etc/hosts` in every
-//!   mount namespace, including ones created since the last pass;
+//!   `0.0.0.0`/`::` lines) and bind-mounts it over `/etc/hosts` in PID 1's
+//!   mount namespace, from where it propagates to the others;
 //! - **update lock**: Samsung's whole update stack off: its vconf switches at
 //!   0, its units runtime-masked and stopped, Samsung's tmpfs markers
 //!   removed (`src/update.rs`);

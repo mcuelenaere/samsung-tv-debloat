@@ -404,7 +404,7 @@ lines.
 | Plan | Implemented |
 |---|---|
 | `bins/tv-blockd` (musl) | gnueabi instead: the OTN lock and list downloads use `tv-tizen` (libvconf, libcurl). Root unit, binary through a `/run` bind mount for UEP. See `bins/tv-blockd/README.md`. |
-| cross-namespace `/etc/hosts` | `/run/tv-suite/hosts` bound over `/etc/hosts` in every mount namespace, re-checked every 60 s. Propagation from PID 1 reaches most namespaces; the rest get a forked `setns` child that binds the source by path (an fd source fails across namespaces). Host groups follow Vetro's evidence-labelled `blocklist.js` plus OTN hosts; essential hosts are never blocked; optional custom hosts and HTTPS lists. |
+| cross-namespace `/etc/hosts` | `/run/tv-suite/hosts` bound over `/etc/hosts` in every mount namespace, re-checked every 60 s. Propagation from PID 1 reaches most namespaces; the rest get a forked `setns` child that binds the source by path (an fd source fails across namespaces). (Since 2026-12-27 only PID 1's namespace gets the mount.) Host groups follow Vetro's evidence-labelled `blocklist.js` plus OTN hosts; essential hosts are never blocked; optional custom hosts and HTTPS lists. |
 | OTN `vconf` lock | `db/menu/support/softwareupdate/autoupdate` kept at 0. |
 | brake files | the `ConditionPathExists=!` files, plus `systemctl stop` and `mask --runtime` of the telemetry units and killing `EdgeScraper`. |
 | bloatware disabler | **dropped**: `pkgcmd -D` hangs as root, and the per-user app disable (`-D -t app --uid 5001`) reports success but changes nothing visible, after which `-A` fails with -999. |
