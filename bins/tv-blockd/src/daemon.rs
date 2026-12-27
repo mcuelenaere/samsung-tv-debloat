@@ -42,8 +42,8 @@ const USERS_GID: u32 = 100;
 /// Samsung's app-list sync writes it back about a minute after boot and
 /// webappservice picks its preload list in the same instant, so pinning the
 /// value is not enough: its buxton write privilege is set to one no app
-/// holds (`LOCK_PRIVILEGE`; root still writes). That lives in buxton's
-/// database, so it holds from the start of every boot.
+/// holds (`LOCK_PRIVILEGE`; root still writes). A reboot resets the privilege
+/// but not the value, so tv-blockd sets it again when it starts.
 const PRELOAD_KEY: &str = "db/was/preload_by_country";
 const LOCK_PRIVILEGE: &str = "http://tizen.org/privilege/internal/tvsuite.locked";
 /// How often the redirects file is looked at.

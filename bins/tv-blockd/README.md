@@ -105,8 +105,9 @@ Every 60 s, and right after each configuration change, it reconciles:
   YouTube load). So the key's buxton write privilege is also set to one no
   app holds (`buxton2ctl set-write-priv`): webappservice (uid 5001,
   `System::Privileged`) then gets "Operation not permitted", root still
-  writes. Buxton keeps that on disk, so it holds from the start of every
-  boot, before tv-blockd runs. As a safety net, every 5 s tv-blockd closes
+  writes. The value survives a reboot but the privilege does not (seen on
+  both TVs, 2026-12-27), so tv-blockd sets it again as soon as it starts,
+  before that sync. As a safety net, every 5 s tv-blockd closes
   any `PRELOADED` app process launched with
   `launch_mode=backgroundAtStartup` that amd reports in the background and
   that it never saw on screen; processes already running when it starts
