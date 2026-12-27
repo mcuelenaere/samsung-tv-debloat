@@ -13,14 +13,17 @@ class Player extends EventTarget {
   constructor(element, configuration) {
     super();
     Object.assign(this, { element, configuration, ads: new EventTarget() });
-    Object.freeze(this); // as THEOplayer does
     this.ads.dai = { get snapback() { return snapback; }, set snapback(on) { snapback = on; } };
-  }
-  get currentTime() { return position; }
-  set currentTime(time) {
-    if (this.ads.dai && snapback) return; // as it does during a break
-    position = time;
-    this.dispatchEvent(new Event('seeking'));
+    // THEOplayer's object is frozen; Node's EventTarget cannot be. Not
+    // configurable, so overriding this throws there and here.
+    Object.defineProperty(this, 'currentTime', {
+      get: () => position,
+      set: (time) => {
+        if (this.ads.dai && snapback) return; // as it does during a break
+        position = time;
+        this.dispatchEvent(new Event('seeking'));
+      },
+    });
   }
 }
 // The library's exports: getters that cannot be replaced.
