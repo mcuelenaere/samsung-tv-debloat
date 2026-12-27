@@ -182,7 +182,6 @@ bins/
   tv/               host CLI: `tv sdb`, `tv ssh-key`, external `tv-<name>`
   tv-bundle/        reproducible .tvpkg and setup-bundle builder
   tv-pkg/           on-TV component manager
-  tv-sdb/           standalone SDB CLI
   tv-authd/         authorization broker daemon
   tv-auth-cli/      tvauth-cli system-role client
   tv-auth-popupd/   persistent prompt/toast overlay

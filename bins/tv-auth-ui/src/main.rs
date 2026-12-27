@@ -1719,7 +1719,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
 }
 
 /// The Permissions tab's SSH and SDB sections, from tv-authd's `access`
-/// view; `address` is the TV's own, for the `tv-sdb` command.
+/// view; `address` is the TV's own, for the `tv sdb` command.
 fn access_blocks(access: &Value, address: &str) -> Vec<Block<Action>> {
     let mut blocks = Vec::new();
     let keys = access["keys"].as_array().cloned().unwrap_or_default();
@@ -1771,7 +1771,7 @@ fn access_blocks(access: &Value, address: &str) -> Vec<Block<Action>> {
     blocks.push(Block::Paragraph {
         markup: format!(
             "<muted>To add a key, push it from your computer; the TV then asks you to allow \
-             it:</muted><br/>tv-sdb -s {} push ~/.ssh/id_ed25519.pub {}",
+             it:</muted><br/>tv sdb -s {} push ~/.ssh/id_ed25519.pub {}",
             escape(address),
             escape(access["key_drop"].as_str().unwrap_or("?"))
         ),

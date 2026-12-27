@@ -529,13 +529,6 @@ name = "tv-sdb"
 version = "0.1.0"
 
 [[package]]
-name = "tv-sdb-cli"
-version = "0.1.0"
-dependencies = [
- "tv-sdb",
-]
-
-[[package]]
 name = "tv-ssh-key"
 version = "0.1.0"
 dependencies = [

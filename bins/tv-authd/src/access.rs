@@ -2,7 +2,7 @@
 //! audit log: SSH (Dropbear) on or off and its authorized keys, and SDB on or
 //! off with the one host Samsung's developer mode lets connect.
 //!
-//! A key is added by pushing it with `tv-sdb push` to `key_drop`. That folder
+//! A key is added by pushing it with `tv sdb push` to `key_drop`. That folder
 //! is world-writable, so the file is opened without following symlinks and
 //! nothing is added until the user allows it on a `kind = "ssh_key"` prompt.
 //! The keys added are the ones parsed before the prompt (what the user saw),
