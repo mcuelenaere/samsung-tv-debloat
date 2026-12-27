@@ -1,0 +1,12 @@
+[package]
+name = "tweak-vrtmax"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# The tests cover what links nothing from the TV.
+doctest = false
+
+[dependencies]
+tv-mitm.workspace = true
