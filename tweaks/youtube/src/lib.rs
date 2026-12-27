@@ -4,8 +4,6 @@
 
 #[cfg(any(target_os = "linux", test))]
 pub mod cobalt;
-#[cfg(any(target_os = "linux", test))]
-mod flags;
 
 // Links the TV's libraries, so the tests leave it out.
 #[cfg(all(target_os = "linux", not(test)))]

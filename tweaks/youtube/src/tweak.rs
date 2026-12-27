@@ -1,4 +1,4 @@
-use crate::{cobalt, flags, is_tv_page};
+use crate::{cobalt, is_tv_page};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -120,7 +120,6 @@ impl Youtube {
 
     /// What has to be there before YouTube comes to us.
     fn load(&mut self) -> Result<(), String> {
-        flags::reset()?;
         let version = &self.script.version;
         if self.loaded.as_ref() != Some(version) {
             let body = ensure_script(&self.script)
