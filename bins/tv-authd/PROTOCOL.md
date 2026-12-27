@@ -113,8 +113,7 @@ Statuses:
 - `error` — malformed request, unsupported role/method, or execution setup
   failure.
 
-M1 returned `not_granted` for ungranted callers; M2 replaces that with the
-approval flow. M2 errors include:
+Errors include:
 
 | Error | Meaning |
 |---|---|
@@ -642,7 +641,7 @@ Response:
   deletes the `widgetinfo` row, the cached icon, and sets
   `memory/was/app_change=1`.
 - Trust material lives in `/opt/tv-auth/trust/` (`user-root-ca.pem`,
-  `author-root-ca.pem`, `fingerprint_list.xml`, `tizen-ca/`, and the M3 signing
+  `author-root-ca.pem`, `fingerprint_list.xml`, `tizen-ca/`, and the signing
   keys). Enrollment bind-mounts the fingerprint list and CA overlay over the
   stock paths in **PID 1's mount namespace** (`nsenter -t 1 -m`), because
   `pkgcmd` only talks to `pkgmgr-server` (`package-manager.service`,

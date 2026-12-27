@@ -9,9 +9,6 @@
     "before 6am on monday"
   ],
   "minimumReleaseAge": "3 days",
-  "ignorePaths": [
-    "research/**"
-  ],
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [

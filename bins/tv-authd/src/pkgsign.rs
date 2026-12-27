@@ -1,4 +1,4 @@
-//! On-device re-signing of packages with the user CAs (M3).
+//! On-device re-signing of packages with the user CAs.
 //!
 //! Tizen validates two independent XML-DSig chains in a package:
 //!

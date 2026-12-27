@@ -32,20 +32,3 @@ systemd-run --unit=prompt-test -p User=owner -p Group=users \
 It builds requests with `serde_json` and talks to the socket through
 `tv_proto::call`. `cargo test -p tvauth-cli` checks that every request it
 builds parses with the daemon's own `tv_proto::parse_request`.
-
-## dbusrun
-
-An earlier build also produced `dbusrun`, a tiny helper that execs a program with
-a different UID/GID (default 5001/100). The TV has no `su`/`setpriv`, and
-UID-5001 session/system-bus objects are only reachable as that UID:
-
-```sh
-/run/dbusrun -- /usr/bin/id
-/run/dbusrun -- /usr/bin/dbus-send --bus=kernel:path=/sys/fs/kdbus/5001-user/bus \
-    --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames
-```
-
-The process keeps the caller's SMACK label (`System::Privileged`), which is
-enough for the kdbus transport. This was used for the M4 investigation into
-`org.tizen.tv.webappservice.server`. Its source was never committed, so the
-current build script no longer produces it.

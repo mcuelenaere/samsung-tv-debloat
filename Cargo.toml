@@ -2,8 +2,7 @@
 resolver = "2"
 members = ["crates/*", "bins/*", "tweaks/*"]
 # `rooting/` is a nested workspace for privileged acquisition and setup work.
-# Research probes keep their own lockfiles and toolchains.
-exclude = ["research/root-broker", "rooting"]
+exclude = ["rooting"]
 # Host builds: the EFL binaries only link against the TV sysroot (see
 # toolchain/cross-build.sh), so plain `cargo build` skips them.
 default-members = [

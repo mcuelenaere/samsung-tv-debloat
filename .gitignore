@@ -1,13 +1,8 @@
 third_party/dropbear/out/
-research/root-broker/**/target/
-research/root-broker/**/out/
-research/root-broker/**/bin/
-research/root-broker/**/obj/
 toolchain/sysroot/tv-6.5/
 /target/
 /rooting/target/
 bins/*/out/
-bins/*/test-clients/out/
 rooting/**/out/
 rooting/**/bin/
 rooting/**/obj/

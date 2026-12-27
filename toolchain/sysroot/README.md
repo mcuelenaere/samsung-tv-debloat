@@ -7,11 +7,11 @@ The gnueabi build (`toolchain/cross-build.sh gnueabi`) links against a small set
 
 Release binaries link against the oldest version (`TV_STUBS`) and must run on all of them: `stubs/check.sh <binaries>` (CI runs it) fails when a binary imports a TV library function that some listed Tizen version does not export with the same symbol version. The lists differ little between versions and git delta-compresses them, so each extra version costs only a few KB in the repository.
 
-The TV has no native headers or `pkg-config` records, so this is intentionally a link/ABI sysroot, not a complete SDK. Manual FFI declarations remain based on the public headers documented by the spike. Transitive EFL dependencies are resolved by the TV at runtime.
+The TV has no native headers or `pkg-config` records, so this is intentionally a link/ABI sysroot, not a complete SDK. Manual FFI declarations remain based on the public EFL and Tizen headers. Transitive EFL dependencies are resolved by the TV at runtime.
 
 Collected target: `T-PTMDEUC-REL-202602250226`. The direct libraries are ARM
 EABI5 **soft-float** (`0x5000200`), use SONAMEs matching the expected unversioned
-link names, export every function declared by the EFL spike, and require at most
+link names, export every function `crates/tv-efl` declares, and require at most
 `GLIBC_2.29`; the TV supplies glibc 2.30. The script verifies each copied file's
 recorded SHA-256.
 

@@ -172,10 +172,8 @@ Add `--verbose` to `tv root` or `tv setup` to log the SDB traffic.
 
 ## Development
 
-The roadmap is [`docs/rust-tv-suite-plan.md`](docs/rust-tv-suite-plan.md); setup
-and package planning lives in
-[`docs/unified-setup-and-package-management-plan.md`](docs/unified-setup-and-package-management-plan.md).
-Reverse-engineering notes live in `docs/` and `research/`.
+Each component's README covers its design. Notes on the TV's firmware live in
+`docs/`, the longer reverse-engineering write-ups in `research/`.
 
 ### Repository layout
 
@@ -183,7 +181,7 @@ Reverse-engineering notes live in `docs/` and `research/`.
 bins/
   tv/               host CLI: `tv sdb`, `tv ssh-key`, external `tv-<name>`
   tv-bundle/        reproducible .tvpkg and setup-bundle builder
-  tv-pkg/           on-TV component manager (implemented separately)
+  tv-pkg/           on-TV component manager
   tv-sdb/           standalone SDB CLI
   tv-authd/         authorization broker daemon
   tv-auth-cli/      tvauth-cli system-role client
@@ -210,9 +208,7 @@ third_party/
 toolchain/
   cross-build.sh    pinned Rust cross-build containers
   sysroot/          TV shared-library fetch script and generated sysroot
-research/
-  re/               reverse-engineering notes
-  root-broker/      historical spikes, probes and working notes
+research/re/        reverse-engineering notes
 rooting/            nested workspace, excluded from the main one
   bins/tv-root/     external `tv root`
   bins/tv-setup/    external `tv setup`
@@ -220,15 +216,12 @@ rooting/            nested workspace, excluded from the main one
   payloads/fdet/    managed .NET FDET helper assembly
   payloads/persistence/ AT-HUB hook and guarded persistence assets
   packages/         reviewed component package specs and fixed order
-scripts/
-  claude-worktree.sh sparse Claude Code worktree helper
-docs/               plans and platform notes
+docs/               platform notes
 ```
 
 `rooting/` is a nested Cargo workspace. The main workspace has no path
 dependency on it, so `cargo build` and `cargo test` still work in a checkout
-where `rooting/` is physically absent. `scripts/claude-worktree.sh` creates a
-dedicated sparse worktree that excludes only that directory.
+where `rooting/` is physically absent.
 
 ### Host checks
 
@@ -236,7 +229,6 @@ dedicated sparse worktree that excludes only that directory.
 cargo fmt --all --check
 cargo clippy -- -D warnings                  # default members
 cargo test                                   # default members
-bash scripts/tests/claude-worktree-test.sh
 
 cd rooting
 cargo fmt --all --check

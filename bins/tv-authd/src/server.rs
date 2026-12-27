@@ -1016,7 +1016,7 @@ fn handle_install(
         .is_some();
     let was_id = was_app_id(request.pkg_type, &meta.pkgid, &meta.app_id);
     let install_meta = meta.into_install_meta(staged.size_bytes(), is_upgrade);
-    // M3: unsigned and foreign-signed packages are re-signed on-device after
+    // Unsigned and foreign-signed packages are re-signed on-device after
     // approval. Tizen refuses cross-author upgrades (-12), so an upgrade of a
     // package signed by someone else is rejected before the prompt.
     let needs_signing = matches!(

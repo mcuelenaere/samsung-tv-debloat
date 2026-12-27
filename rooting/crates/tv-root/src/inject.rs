@@ -163,12 +163,6 @@ pub fn inject(device: &mut Device, command: &str) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// Opens its own connection for a single injection.
-pub fn inject_once(target: &str, options: &Options, command: &str) -> Result<Vec<u8>> {
-    let mut device = Device::connect(target, options).map_err(Error::sdb)?;
-    inject(&mut device, command)
-}
-
 /// Captures one command's output through a TCP callback on a fresh connection.
 pub fn capture(
     target: &str,

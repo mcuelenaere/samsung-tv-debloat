@@ -1,4 +1,4 @@
-//! The manager's screen (docs/tv-launcher-plan.md, the TV suite redesign):
+//! The manager's screen:
 //! a rail of tabs on the left and a page of blocks ([`page`]) on the right,
 //! drawn with plain evas objects. A focus ring (or, on whole rows, a
 //! highlight) glides between the focusable parts, the page scrolls smoothly

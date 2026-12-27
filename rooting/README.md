@@ -21,7 +21,6 @@ payloads/setup/        thin on-TV setup driver
 payloads/persistence/  AT-HUB hook and the Dropbear unit
 packages/              reviewed component specs and fixed order
 build-suite-bundle.sh  assemble component packages and the setup bundle
-docs/                  hardware-validation records and remaining checks
 ```
 
 ## Host checks
