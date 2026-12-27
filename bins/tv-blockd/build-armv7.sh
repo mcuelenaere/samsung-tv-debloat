@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile tv-blockd (links the TV's vconf and libcurl via tv-tizen).
+# Cross-compile tv-blockd (links the TV's vconf, libsqlite3 and libcurl via tv-tizen).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

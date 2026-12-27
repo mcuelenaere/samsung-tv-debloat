@@ -1,10 +1,33 @@
-//! Who is on the other end of a Unix socket.
+//! A daemon's control socket, and who is on the other end of it.
 // ponytail: tv-authd has its own rustix-based copy; it is a static musl
 // binary and does not link tv-tizen.
 
+use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::{chown, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Duration;
+
+/// A socket at `path` that only root and the `users` group (100) can open.
+pub fn listen(path: &str) -> io::Result<UnixListener> {
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    let _ = chown(path, Some(0), Some(100));
+    Ok(listener)
+}
+
+/// Whether a client connected before `timeout`.
+pub fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
+    let mut poll = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+    unsafe { libc::poll(&mut poll, 1, millis) > 0 }
+}
 
 /// uid and SMACK label of the peer (`SO_PEERCRED`, `SO_PEERSEC`).
 pub fn credentials(stream: &UnixStream) -> io::Result<(u32, String)> {

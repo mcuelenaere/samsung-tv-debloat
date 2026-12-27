@@ -4,6 +4,7 @@
 //! with the lenient [`ui`] types and talk to the socket with [`call`].
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -976,6 +977,24 @@ pub fn call(socket: impl AsRef<Path>, request: &impl Serialize) -> io::Result<Ve
     let stream = UnixStream::connect(socket)?;
     write_json(&mut &stream, request)?;
     read_message(&mut BufReader::new(stream), MAX_RESPONSE_BYTES)
+}
+
+/// [`call`] for a command line: prints the response, and fails with its
+/// `error` unless its `status` is `ok`.
+pub fn call_and_print(socket: &str, request: &Value) -> io::Result<()> {
+    let value: Value = serde_json::from_slice(&call(socket, request)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    );
+    if value["status"] == "ok" {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            value["error"].as_str().unwrap_or("failed").to_owned(),
+        ))
+    }
 }
 
 #[cfg(test)]

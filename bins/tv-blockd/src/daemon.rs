@@ -4,17 +4,19 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
+use tv_tizen::peer::{listen, wait_readable};
+use tv_tizen::pkgdb::{self, PKGMGR_PARSER_DB};
+use tv_tweak::{load_json, save_json, unix_now};
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -27,7 +29,6 @@ const HOSTS_REDIRECT: &str = "/run/tv-suite/hosts.redirect";
 const HOSTS_ORIGINAL: &str = "/run/tv-suite/hosts.original";
 const SOCKET: &str = "/run/tv-suite/blockd.sock";
 const LOG: &str = "/run/tv-suite/blockd.log";
-const MAX_LOG_BYTES: u64 = 256 * 1024;
 
 const TICK: Duration = Duration::from_secs(60);
 const LIST_REFRESH: Duration = Duration::from_secs(24 * 3600);
@@ -35,7 +36,6 @@ const MAX_LIST_BYTES: usize = 16 << 20;
 
 const UI_LABEL: &str = "User::Pkg::org.tvauth.ui";
 const UI_UID: u32 = 5001;
-const USERS_GID: u32 = 100;
 
 /// webappservice (YouTube, Prime Video, Apple TV, ...) and pvodservice
 /// (Netflix) skip their boot and power-on preloads while this is "false".
@@ -289,8 +289,6 @@ const DISABLES: &[Disable] = &[
     },
 ];
 
-const PKGMGR_DB: &str = "/opt/dbspace/.pkgmgr_parser.db";
-
 /// Mali's load over its last 20 ms DVFS window; one read is mostly 0.
 const GPU_USAGE: &str = "/sys/class/misc/mali0/device/dvfs_usage";
 /// Sum and count of GPU readings since the last `system` call, and until
@@ -342,25 +340,7 @@ fn gpu_sampler() {
 const PERSISTENT_PREFIX: &str = "/opt/";
 
 fn log(message: &str) {
-    let path = Path::new(LOG);
-    if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
-        let _ = fs::rename(path, path.with_extension("log.1"));
-    }
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-    {
-        let _ = writeln!(file, "{} {message}", unix_now());
-    }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+    tv_tweak::log_to(LOG, message);
 }
 
 /// The last reconcile pass, for `status`.
@@ -411,10 +391,7 @@ struct ListReport {
 /// boot dropped (a reboot already restarted them, and dropped the runtime
 /// masks).
 fn load_changes() -> Changes {
-    let mut changes: Changes = fs::read(CHANGES)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut changes: Changes = load_json(CHANGES);
     let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .unwrap_or_default()
         .trim()
@@ -471,6 +448,7 @@ pub fn main() {
 
 fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let client = |request| tv_proto::call_and_print(SOCKET, &request);
     match args
         .iter()
         .map(String::as_str)
@@ -536,11 +514,7 @@ fn run() -> io::Result<()> {
         home_pids: Default::default(),
     };
 
-    let _ = fs::remove_file(SOCKET);
-    let listener = UnixListener::bind(SOCKET)?;
-    fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o660))?;
-    let path = CString::new(SOCKET).unwrap();
-    unsafe { libc::chown(path.as_ptr(), 0, USERS_GID) };
+    let listener = listen(SOCKET)?;
     log("started");
     if Path::new(GPU_USAGE).exists() {
         std::thread::spawn(gpu_sampler);
@@ -577,43 +551,6 @@ fn run() -> io::Result<()> {
             next = Instant::now() + TICK;
         }
     }
-}
-
-/// Client mode: one request over the control socket, response to stdout.
-fn client(request: Value) -> io::Result<()> {
-    let response = tv_proto::call(SOCKET, &request)?;
-    let value: Value = serde_json::from_slice(&response)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&value).unwrap_or_default()
-    );
-    if value["status"] == "ok" {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            value["error"].as_str().unwrap_or("failed").to_owned(),
-        ))
-    }
-}
-
-fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
-    let mut poll = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    unsafe { libc::poll(&mut poll, 1, millis) > 0 }
-}
-
-fn save_json(path: &str, value: &impl Serialize) -> io::Result<()> {
-    let temporary = format!("{path}.tmp");
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(&temporary, bytes)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-    fs::rename(temporary, path)
 }
 
 impl Daemon {
@@ -1195,9 +1132,7 @@ impl Daemon {
                         .push(format!("mask {}: {error}", services.key));
                 }
                 for app in services.apps {
-                    let _ = Command::new("/usr/bin/app_launcher")
-                        .args(["-t", app])
-                        .output();
+                    close_app(app);
                 }
             }
             if !active.is_empty() {
@@ -1279,9 +1214,7 @@ impl Daemon {
             }
             if closed {
                 for app in disable.apps.iter().chain(disable.close) {
-                    let _ = Command::new("/usr/bin/app_launcher")
-                        .args(["-t", app])
-                        .output();
+                    close_app(app);
                 }
             }
             let disabled = disable
@@ -1712,8 +1645,8 @@ fn systemctl_output(args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// The names apps show (`app_label`, no locale) by app id, read with the
-/// TV's sqlite3; ids that could break the query are left out.
+/// The names apps show (`app_label`, no locale) by app id; ids that could
+/// break the query are left out.
 fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, String> {
     let list: Vec<String> = apps
         .iter()
@@ -1728,18 +1661,13 @@ fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, Strin
          WHERE app_locale = 'No Locale' AND app_id IN ({})",
         list.join(",")
     );
-    let Ok(output) = Command::new("/usr/bin/sqlite3")
-        .args(["-readonly", PKGMGR_DB, &query])
-        .output()
-    else {
-        return BTreeMap::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_once('|'))
-        .filter(|(_, label)| !label.trim().is_empty())
-        .map(|(app, label)| (app.to_owned(), label.trim().to_owned()))
-        .collect()
+    pkgdb::query(PKGMGR_PARSER_DB, &query, &[], |text| {
+        (text(0), text(1).trim().to_owned())
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, label)| !label.is_empty())
+    .collect()
 }
 
 /// What the System tab shows of a unit, from `systemctl show`.
@@ -1829,25 +1757,20 @@ fn unit(name: &str) -> Value {
            "unit": {"properties": properties, "file": file, "log": log, "log_path": log_path}})
 }
 
-/// `app_disable` of each of `apps` that pkgmgr knows, read with the TV's
-/// sqlite3 (the ids are compile-time constants).
+/// `app_disable` of each of `apps` that pkgmgr knows (the ids are
+/// compile-time constants).
 fn app_disabled<'a>(apps: impl Iterator<Item = &'a &'a str>) -> BTreeMap<String, bool> {
     let list: Vec<String> = apps.map(|app| format!("'{app}'")).collect();
     let query = format!(
         "SELECT app_id, app_disable FROM package_app_info WHERE app_id IN ({})",
         list.join(",")
     );
-    let Ok(output) = Command::new("/usr/bin/sqlite3")
-        .args(["-readonly", PKGMGR_DB, &query])
-        .output()
-    else {
-        return BTreeMap::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_once('|'))
-        .map(|(app, disabled)| (app.to_owned(), disabled == "true"))
-        .collect()
+    pkgdb::query(PKGMGR_PARSER_DB, &query, &[], |text| {
+        (text(0), text(1) == "true")
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .collect()
 }
 
 /// `pkgcmd <flag> -t app -n <app> --global`, given 20 s: the package-level

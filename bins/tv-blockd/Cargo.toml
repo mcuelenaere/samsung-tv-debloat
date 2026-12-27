@@ -11,7 +11,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "tv-blockd"
 path = "src/main.rs"
-# Links the TV's vconf and libcurl; build with ./build-armv7.sh.
+# Links the TV's vconf, libsqlite3 and libcurl; build with ./build-armv7.sh.
 test = false
 
 [dependencies]
@@ -20,3 +20,4 @@ serde.workspace = true
 serde_json.workspace = true
 tv-proto.workspace = true
 tv-tizen.workspace = true
+tv-tweak.workspace = true

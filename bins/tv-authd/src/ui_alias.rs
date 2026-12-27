@@ -60,16 +60,11 @@ pub struct UiAliasConfig {
 
 impl UiAliasConfig {
     pub fn new(exec_name: impl Into<String>, alias_dir: impl Into<PathBuf>) -> Self {
-        let nsenter = if Path::new("/usr/bin/nsenter").exists() {
-            PathBuf::from("/usr/bin/nsenter")
-        } else {
-            PathBuf::from("/bin/nsenter")
-        };
         Self {
             alias_dir: alias_dir.into(),
             exec_name: exec_name.into(),
             package_roots: DEFAULT_PACKAGE_ROOTS.iter().map(PathBuf::from).collect(),
-            nsenter,
+            nsenter: executor::system_tool("nsenter"),
             mount: PathBuf::from("/bin/mount"),
             umount: PathBuf::from("/bin/umount"),
         }

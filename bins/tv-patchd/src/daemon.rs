@@ -1,13 +1,12 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use tv_tizen::peer::{listen, wait_readable};
 use tv_tweak::{load_json, log, save_json, Switches, Tweak, STATE};
 
 /// Each tweak's id and whether it is on.
@@ -20,7 +19,6 @@ const SOCKET: &str = "/run/tv-suite/patchd.sock";
 
 const UI_LABEL: &str = "User::Pkg::org.tvauth.ui";
 const UI_UID: u32 = 5001;
-const USERS_GID: u32 = 100;
 
 const TICK: Duration = Duration::from_secs(60);
 
@@ -35,6 +33,7 @@ pub fn main(tweaks: Tweaks) {
 
 fn run(tweaks: Tweaks) -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let client = |request| tv_proto::call_and_print(SOCKET, &request);
     match args
         .iter()
         .map(String::as_str)
@@ -65,11 +64,7 @@ fn run(tweaks: Tweaks) -> io::Result<()> {
     fs::create_dir_all(STATE)?;
     fs::set_permissions(STATE, fs::Permissions::from_mode(0o700))?;
     let mut switches = Switches::new(tweaks()?, &load_json(CONFIG));
-    let _ = fs::remove_file(SOCKET);
-    let listener = UnixListener::bind(SOCKET)?;
-    fs::set_permissions(SOCKET, fs::Permissions::from_mode(0o660))?;
-    let path = CString::new(SOCKET).unwrap();
-    unsafe { libc::chown(path.as_ptr(), 0, USERS_GID) };
+    let listener = listen(SOCKET)?;
     log("started");
 
     switches.reconcile();
@@ -88,34 +83,6 @@ fn run(tweaks: Tweaks) -> io::Result<()> {
             next = Instant::now() + TICK;
         }
     }
-}
-
-/// Client mode: one request over the control socket, response to stdout.
-fn client(request: Value) -> io::Result<()> {
-    let response = tv_proto::call(SOCKET, &request)?;
-    let value: Value = serde_json::from_slice(&response)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&value).unwrap_or_default()
-    );
-    if value["status"] == "ok" {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            value["error"].as_str().unwrap_or("failed").to_owned(),
-        ))
-    }
-}
-
-fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
-    let mut poll = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    unsafe { libc::poll(&mut poll, 1, millis) > 0 }
 }
 
 fn serve(switches: &mut Switches, stream: UnixStream) -> io::Result<()> {
