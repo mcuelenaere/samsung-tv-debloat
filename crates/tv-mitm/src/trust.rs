@@ -81,15 +81,15 @@ pub fn run_if_child() {
 
 fn child(nickname: &str, der: Option<&str>) -> io::Result<()> {
     let ca = der.map(fs::read).transpose()?;
-    become_owner()?;
+    become_owner("User")?;
     tv_tizen::nss::set_ca(DATABASE, nickname, ca.as_deref()).map_err(io::Error::other)
 }
 
-/// Continue as the owner user, for good. Apps can write to the certificate
-/// folder, so root must not follow what is in it; new files also get the
-/// right owner.
-fn become_owner() -> io::Result<()> {
-    fs::write("/proc/self/attr/current", "User")?;
+/// Continue as the owner user with this SMACK label, for good. Apps can write
+/// to the folders their certificates are in, so root must not follow what is
+/// in them; new files also get the right owner.
+pub fn become_owner(label: &str) -> io::Result<()> {
+    fs::write("/proc/self/attr/current", label)?;
     unsafe {
         if libc::setgroups(0, std::ptr::null()) != 0
             || libc::setgid(USERS_GID) != 0

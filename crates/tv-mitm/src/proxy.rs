@@ -2,7 +2,7 @@ use crate::dns;
 use crate::http::{self, Script, Site};
 use std::fs;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -59,10 +59,6 @@ pub fn serve(
             log("proxy: cannot start a thread");
         }
     }
-}
-
-pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    connect_any((host, port).to_socket_addrs()?)
 }
 
 fn connect_any(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {

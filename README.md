@@ -202,7 +202,7 @@ crates/
   tv-ssh-key/       OpenSSH public-key parser and fingerprints
   tv-efl/           EFL/Elementary/Ecore FFI (TV sysroot)
   tv-tweak/         what a tweak is, and its switch
-  tv-mitm/          proxy that adds a script to an app's pages (TV sysroot)
+  tv-mitm/          server that adds a script to an app's pages (TV sysroot)
   tv-tizen/         vconf, pkgmgr DB, app launch, libcurl (TV sysroot)
 third_party/
   dropbear/         third-party Dropbear build recipe

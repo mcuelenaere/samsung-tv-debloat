@@ -9,6 +9,8 @@ pub static APP: tv_mitm::webapp::WebApp = tv_mitm::webapp::WebApp {
     host: "samsung.vtmgo.be",
     address: "127.0.0.2",
     ca: "tv-suite VTM GO CA",
+    also_trust: None,
+    site: tv_mitm::webapp::SITE,
     script: include_bytes!("vtmgo.js"),
     title: "Skip ads",
     subtitle: "No ad breaks or pause ads in the VTM GO app, except on live TV",

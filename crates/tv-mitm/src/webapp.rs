@@ -1,6 +1,6 @@
 //! A tweak for an app that is only a page on the web: the page's name is
-//! redirected to a listener of ours, which adds a script to it. Everything
-//! but the script and the texts is the same for each app (see the README).
+//! redirected to a listener of ours, which adds a script to it. A
+//! [`WebApp`] says what differs per app (see the README).
 
 use crate::http::{is_html_path, Script, Site};
 use crate::proxy::{self, Redirected, IDLE};
@@ -22,6 +22,10 @@ use tv_tweak::{log, run, Status, Tweak, STATE};
 /// The certificate is rechecked this often.
 const SETUP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
+/// Has an app trust the CA in this file, or no longer (`None`). Runs on every
+/// pass; while it fails there is no redirect.
+pub type AlsoTrust = fn(Option<&str>) -> Result<(), String>;
+
 /// What differs per app.
 pub struct WebApp {
     /// [`Tweak::id`], also the name of its files.
@@ -34,6 +38,10 @@ pub struct WebApp {
     pub address: &'static str,
     /// CA nickname and subject.
     pub ca: &'static str,
+    /// For an app that does not use the web engine's CAs.
+    pub also_trust: Option<AlsoTrust>,
+    pub site: Site,
+    /// See also [`Patched::set_script`].
     pub script: &'static [u8],
     pub title: &'static str,
     pub subtitle: &'static str,
@@ -41,7 +49,8 @@ pub struct WebApp {
     pub switched: [&'static str; 2],
 }
 
-const SITE: Site = Site {
+/// For an app whose page takes any script.
+pub const SITE: Site = Site {
     script_path: "/tv-suite/tweak.js",
     is_page: is_html_path,
     first: true,
@@ -72,11 +81,11 @@ fi
 
 /// What the listener's threads read.
 struct Shared {
-    host: &'static str,
-    /// Our certificate of `host`; `None` = hang up.
+    app: &'static WebApp,
+    /// Our certificate of the app's host; `None` = hang up.
     server: RwLock<Option<Arc<tls::Context>>>,
     client: tls::Context,
-    script: Script,
+    script: RwLock<Arc<Script>>,
     real: Redirected,
     connections: Arc<AtomicUsize>,
     pages: AtomicUsize,
@@ -158,14 +167,14 @@ impl Patched {
     /// Starts the listener, which hangs up until there is a certificate.
     pub fn start(app: &'static WebApp) -> io::Result<Self> {
         let shared = Arc::new(Shared {
-            host: app.host,
+            app,
             server: RwLock::new(None),
             client: proxy::client()?,
-            script: Script {
+            script: RwLock::new(Arc::new(Script {
                 // Never cached, so nothing depends on it.
                 version: env!("CARGO_PKG_VERSION").into(),
                 body: app.script.to_vec(),
-            },
+            })),
             real: Redirected::new(app.host),
             connections: Arc::default(),
             pages: AtomicUsize::new(0),
@@ -184,6 +193,11 @@ impl Patched {
             setup_at: None,
             state: "",
         })
+    }
+
+    /// Replaces [`WebApp::script`], for one that is not part of this build.
+    pub fn set_script(&self, script: Script) {
+        *self.shared.script.write().unwrap() = Arc::new(script);
     }
 
     fn file(&self, suffix: &str) -> String {
@@ -217,7 +231,11 @@ impl Patched {
                 ("ca", self.app.ca),
             ]))?;
         }
-        self.trust.add(&self.file("-ca.der"), fresh)?;
+        let ca = self.file("-ca.der");
+        self.trust.add(&ca, fresh)?;
+        if let Some(also_trust) = self.app.also_trust {
+            also_trust(Some(&ca))?;
+        }
         if fresh {
             let server = tls::Context::server(&self.file(".crt"), &self.file(".key"))?;
             *self.shared.server.write().unwrap() = Some(Arc::new(server));
@@ -236,6 +254,9 @@ impl Patched {
             return Err("tv-blockd has not removed its redirect yet".into());
         }
         if Path::new(&self.file("-ca.der")).exists() {
+            if let Some(also_trust) = self.app.also_trust {
+                also_trust(None)?;
+            }
             self.trust.remove()?;
             for suffix in [".crt", ".key", "-ca.der"] {
                 let _ = fs::remove_file(self.file(suffix));
@@ -252,17 +273,19 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
     let Some(server) = shared.server.read().unwrap().clone() else {
         return Ok(());
     };
+    let script = shared.script.read().unwrap().clone();
+    let host = shared.app.host;
     stream.set_read_timeout(Some(IDLE))?;
     proxy::relay(
-        &SITE,
-        shared.host,
+        &shared.app.site,
+        host,
         &server,
         stream,
-        || proxy::secure(&shared.client, shared.real.connect()?, shared.host),
-        &shared.script,
+        || proxy::secure(&shared.client, shared.real.connect()?, host),
+        &script,
         || {
             shared.pages.fetch_add(1, Ordering::Relaxed);
-            log(&format!("{}: script added to the page", shared.host));
+            log(&format!("{host}: script added to the page"));
         },
     )
 }
