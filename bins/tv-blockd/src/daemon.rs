@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
+use tv_blockd::self_update;
 use tv_blockd::sysinfo;
 use tv_blockd::update;
 use tv_tizen::peer::{listen, wait_readable};
@@ -456,9 +457,12 @@ fn run() -> io::Result<()> {
         .as_slice()
     {
         [] => {}
-        ["status"] => return client(json!({"method": "status"})),
-        ["undo"] => return client(json!({"method": "undo"})),
-        ["system"] => return client(json!({"method": "system"})),
+        [method @ ("status" | "undo" | "system" | "update.check" | "update.start"
+        | "update.status" | "update.dismiss")] => {
+            return client(json!({"method": method}));
+        }
+        // What `update.start` runs, as a unit of its own.
+        ["self-update"] => return self_update::run(tv_tizen::http::get_to),
         ["unit", unit] => return client(json!({"method": "unit", "unit": unit})),
         ["set", config] => {
             let config: Value = serde_json::from_str(config)
@@ -473,6 +477,8 @@ fn run() -> io::Result<()> {
                  \x20      tv-blockd undo       switch everything off and restore what it changed\n\
                  \x20      tv-blockd system     print the System tab's snapshot\n\
                  \x20      tv-blockd unit NAME  print one service's details\n\
+                 \x20      tv-blockd update.check | update.start | update.status | update.dismiss\n\
+                 \x20                           TV suite's own update, from its GitHub releases\n\
                  config: {CONFIG}; control socket: {SOCKET}"
             );
             return Ok(());
@@ -596,6 +602,26 @@ impl Daemon {
                     ..self.config.clone()
                 };
                 self.apply(config)
+            }
+            // Waits for GitHub, so not on the daemon's only thread.
+            Some("update.check") => {
+                std::thread::spawn(move || {
+                    let answer = self_update::check(tv_tizen::http::get_to, updating);
+                    let _ = tv_proto::write_json(&mut writer, &answer);
+                });
+                return Ok(());
+            }
+            Some("update.start") => {
+                log(&format!("suite update by uid={uid} label={label}"));
+                match self_update::start(updating(), launch_update) {
+                    Ok(()) => self_update::status(updating()),
+                    Err(error) => json!({"status": "error", "error": error}),
+                }
+            }
+            Some("update.status") => self_update::status(updating()),
+            Some("update.dismiss") => {
+                self_update::dismiss(updating());
+                self_update::status(updating())
             }
             _ => json!({"status": "error", "error": "unknown method"}),
         };
@@ -1961,6 +1987,23 @@ fn active_units(units: &[String]) -> Vec<String> {
         .filter(|(state, _)| matches!(state.trim(), "active" | "activating" | "reloading"))
         .map(|(_, unit)| unit.clone())
         .collect()
+}
+
+/// Whether the suite's own update runs.
+fn updating() -> bool {
+    !active_units(&[self_update::UNIT.to_owned()]).is_empty()
+}
+
+/// Runs the suite's update from PID 1: it restarts this daemon. systemd refuses
+/// a second unit of the same name.
+fn launch_update() -> Result<(), String> {
+    tv_tweak::run(
+        Command::new("/usr/bin/systemd-run")
+            .args(["--quiet", "--collect", "--setenv=HOME=/root"])
+            .args(["-p", "SmackProcessLabel=System::Privileged"])
+            .args(["--unit", self_update::UNIT])
+            .args(["/run/opt/tv-suite/bin/tv-blockd", "self-update"]),
+    )
 }
 
 fn processes_named(names: &[&str]) -> Vec<i32> {

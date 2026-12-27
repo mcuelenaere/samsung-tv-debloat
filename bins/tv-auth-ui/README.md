@@ -65,6 +65,13 @@ blue edge), the scroll position and the rail's highlight; a new tab fades
 and rises in. Each change re-renders the page in place: focus stays on the
 same action and the scroll position is kept.
 
+When a newer release of the suite is on GitHub, a notice on top of every tab
+says so, with the installed and the new version and an **Update** button; it
+never updates by itself. The notice then shows the progress, and the result once
+TV suite is open again (it closes on the way, because it is replaced too). The
+work is [tv-blockd's](../tv-blockd/README.md#updates-of-the-suite): the app only
+tells it to start.
+
 ### Store
 
 - Fetches `https://apps2samsung.com/catalog/resolved.json.signed` with the TV's

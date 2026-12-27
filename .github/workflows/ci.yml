@@ -38,6 +38,8 @@ jobs:
       # TV sysroot; only linking (tests, builds) needs it.
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked
+      # Their logic is host-testable; their binaries need the TV's libraries.
+      - run: cargo test --locked --lib -p tv-blockd -p tv-auth-ui
       - working-directory: rooting
         run: |
           cargo fmt --all --check
