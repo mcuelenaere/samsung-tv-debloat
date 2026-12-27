@@ -34,6 +34,7 @@ case $CASE in
     # Stock init that never passes through the cover, on a boot that completes:
     # not a hang, so no reboot, and a good boot re-arms.
     bypass) touch /opt/tv-suite/early/persistent /run/booted; no_exec=1 ;;
+    dry-run) touch /opt/tv-suite/early/dry-run ;;
     missing-binary) rm /opt/tv-suite/early/tv-early-init ;;
     bad-policy) echo 'mask ../escape.service' > /opt/tv-suite/etc/early-policy ;;
 esac
@@ -62,6 +63,8 @@ export COLLECT='
     echo "keymap=$_current_keymap_version" >> /opt/tv-suite/var/keymap.out
 ) &
 sleep 0.5
+# The mount PID 1 is about to exec.
+grep ' /usr/lib/systemd/systemd ' /proc/self/mountinfo > /opt/tv-suite/var/cover || true
 [ -n "$no_exec" ] && exec sleep 20
 # init.wrapper passes no args; daemon-reexec does. Prove they are forwarded.
 exec /usr/lib/systemd/systemd --system --deserialize 7

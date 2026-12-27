@@ -41,9 +41,12 @@ them before any handoff test.
    so the next boot is stock whatever happens;
 3. bind-mounts stock systemd to `/run/tv-suite/systemd.real` and verifies the
    inode;
-4. starts `tv-early-init watchdog` from a `/run/tv-suite` bind alias and waits
-   for its `/run/tv-suite/early-watchdog` start file;
-5. bind-mounts `tv-early-init` over `/usr/lib/systemd/systemd`;
+4. starts `tv-early-init watchdog` from a read-only `/run/tv-suite` bind alias
+   and waits for its `/run/tv-suite/early-watchdog` start file. With
+   `/opt/tv-suite/early/dry-run` it stops here;
+5. sets `kernel.panic` to 5 s, so that a PID 1 that cannot exec the wrapper
+   reboots the TV instead of hanging it, and bind-mounts that alias over
+   `/usr/lib/systemd/systemd`;
 6. if PID 1 already runs stock systemd (late arrival), lazily unmounts the
    cover again so `daemon-reexec` cannot hit the wrapper.
 
@@ -60,7 +63,10 @@ The cover is a bind of the `/opt` inode, not a tmpfs copy. A copy would take
 `/run`'s transmuted `System::Run` label. Stock systemd is `System::Tools`, so
 the copy would risk PID 1 failing to exec it, and `init.wrapper` exits PID 1
 when that exec fails. The exec path is `/usr/lib/systemd/systemd`, which is
-outside UEP's checked prefixes.
+outside UEP's checked prefixes. Tizen 9 checks every path, but runs an unsigned
+ELF from a read-only mount of vdfs. A bind of the read-only alias is read-only
+from the start; a bind and a later remount would leave a moment in which PID 1
+could not exec it.
 
 `bins/tv-early-init/tests/handoff-docker.sh` runs this payload at its real paths
 under a simulated `init.wrapper`. It covers handoff, late arrival, disarm
@@ -76,10 +82,17 @@ Do not turn the marker payload into a handoff by editing it in place.
 bins/tv-early-init/build-armv7.sh
 TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh check
 TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh install
+TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh dry-run   # next boot: all but the cover
 TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh persist   # or `arm` for one boot
 TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh status
 TV_HOST=root@tv-living.home rooting/payloads/early/deploy.sh disable   # back to stock boots
 ```
+
+On a TV that has not done this before, go `dry-run`, then `arm`, then `persist`,
+with a reboot and a look at `status` after each. `deploy.sh` only knows the two
+firmware builds that were analysed: tv-living (Tizen 6.5) and tv-bureau
+(Tizen 9). Before it arms anything it runs the wrapper from the same mounts in a
+private namespace, and refuses if the TV does not execute it.
 
 In persistent mode each boot still disarms itself before its first mount. The
 watchdog re-arms the next boot only after the AT-HUB marker shows this one

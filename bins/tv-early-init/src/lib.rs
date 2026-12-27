@@ -754,6 +754,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")] // /proc
     fn handoff_timeout_requests_reboot() {
         let dir = temp_dir("handoff-timeout");
         let config = watchdog_config(&dir);
@@ -842,6 +843,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")] // /proc
     fn only_a_good_boot_rearms_and_a_bad_armed_value_leaves_stock() {
         let dir = temp_dir("rearm");
         let armed = dir.join("armed");

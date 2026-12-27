@@ -5,6 +5,10 @@
 #
 #   check      firmware build and boot-script hashes, current state; no changes
 #   install    stage tv-early-init and the handoff payload; does not arm
+#   probe      run the wrapper from the hook's mounts, in a private mount
+#              namespace; `dry-run`, `arm` and `persist` do this first
+#   dry-run    arm the next boot only, without covering systemd: tests the hook,
+#              its timing and the watchdog; the boot itself stays stock
 #   arm        arm the next boot only (one-shot)
 #   persist    arm every boot: each boot disarms itself before its first mount
 #              and the watchdog re-arms only after the boot is proven good
@@ -22,7 +26,7 @@ BINARY=$ROOT/bins/tv-early-init/out/tv-early-init
 PAYLOAD=$ROOT/rooting/payloads/early/xkb-handoff-once.sh
 command=${1:-}
 
-# Everything the hook relies on, for T-PTMDEUC-REL-202602250226 only
+# Everything the hook relies on, per analysed firmware build
 # (research/re/early-boot-hook-analysis.md). Another build must be
 # re-analysed, not just re-hashed.
 remote_prelude='
@@ -33,15 +37,25 @@ STOP=/opt/tv-suite/early-disabled
 ARMED_VALUE="0'"'"'; . /opt/tv-suite/early/xkb-handoff-once.sh; _current_keymap_version=\$_current_build_version; #"
 die() { echo "deploy: $*" >&2; exit 1; }
 check_firmware() {
-    [ "$(sed -n "s/^BUILD_ID=//p" /etc/tizen-release)" = T-PTMDEUC-REL-202602250226 ] ||
-        die "wrong firmware build"
+    build=$(sed -n "s/^BUILD_ID=//p" /etc/tizen-release)
+    case "$build" in
+    T-PTMDEUC-REL-202602250226) # tv-living, Tizen 6.5
+        wrapper=89233df62dddb504e68763ecc35f1c94e1b4b4944779851ec6865efa8c941ce8
+        enlightenment=7590da178538741f632759dc3190bbcc1e2791285c3ecbefcfc8ce24531bc4b4
+        systemd=9612760e05c77967f53e89c523781280e93b65fa4371818b4f313607633f8eca ;;
+    T-RSLMFWWC-0090-REL-202608271949) # tv-bureau, Tizen 9
+        wrapper=97e6703e41b12c7845670712c69cfb2229af035c9837d18c7834bad19b500fe2
+        enlightenment=a62d921395ae22debaad50798c3d42de48a7a77b76a0db782aa10c4998d2f376
+        systemd=d7dc5807d476800d68a9ef8eac5d650627070911f80f2232a828320f3c058147 ;;
+    *) die "firmware build not analysed: $build" ;;
+    esac
     while read -r sum path; do
         [ "$(sha256sum "$path" | cut -d " " -f 1)" = "$sum" ] || die "changed: $path"
     done <<HASHES
-89233df62dddb504e68763ecc35f1c94e1b4b4944779851ec6865efa8c941ce8 /usr/sbin/init.wrapper
+$wrapper /usr/sbin/init.wrapper
 c321a14f57bcbd24efce6aad22e71de2225c1f53fb0338b63d635d65f0d0f258 /usr/bin/keymap_update.sh
-7590da178538741f632759dc3190bbcc1e2791285c3ecbefcfc8ce24531bc4b4 /usr/bin/run_enlightenment.sh
-9612760e05c77967f53e89c523781280e93b65fa4371818b4f313607633f8eca /usr/lib/systemd/systemd
+$enlightenment /usr/bin/run_enlightenment.sh
+$systemd /usr/lib/systemd/systemd
 HASHES
 }
 cache_state() {
@@ -58,6 +72,17 @@ installed() {
     for file in tv-early-init xkb-handoff-once.sh cache_version.orig cache_version.armed; do
         [ -s "$E/$file" ] || die "not installed ($E/$file missing); run install"
     done
+}
+# PID 1 dies if it cannot exec the cover, so run the wrapper from the same two
+# mounts first. Outside PID 1 it only prints its usage.
+probe() {
+    unshare -m --propagation private /bin/sh -c "
+        mount -t tmpfs tmpfs /run/tv-suite && : > /run/tv-suite/tv-early-init &&
+        mount -o bind,ro $E/tv-early-init /run/tv-suite/tv-early-init &&
+        mount --bind /run/tv-suite/tv-early-init /usr/lib/systemd/systemd &&
+        /run/tv-suite/tv-early-init 2>&1 | grep -q ^usage:.tv-early-init &&
+        /usr/lib/systemd/systemd 2>&1 | grep -q ^usage:.tv-early-init" ||
+        die "this TV does not run the wrapper from the hook'"'"'s mounts"
 }
 '
 
@@ -76,7 +101,7 @@ check)
     remote '
 check_firmware; echo "firmware: ok"
 echo "cache: $(cache_state 2>/dev/null || echo unknown)"
-for file in tv-early-init xkb-handoff-once.sh cache_version.orig cache_version.armed persistent; do
+for file in tv-early-init xkb-handoff-once.sh cache_version.orig cache_version.armed persistent dry-run; do
     if [ -e "$E/$file" ]; then echo "present: $file"; fi
 done
 if [ -e "$STOP" ]; then echo "stop file: present"; fi'
@@ -99,17 +124,24 @@ printf "%s\n" "$ARMED_VALUE" > "$E/cache_version.armed.new" && mv -f "$E/cache_v
 chown root:root "$E"/*; chmod 0600 "$E"/*; chmod 0700 "$E/tv-early-init"
 sync; echo "installed; cache: $(cache_state)"'
     ;;
-arm | persist)
-    remote "
-check_firmware; installed
-[ -e \"\$STOP\" ] && die 'stop file present; run enable first'
-$([ "$command" = persist ] && echo ': > "$E/persistent"; chmod 0600 "$E/persistent"' || echo 'rm -f "$E/persistent"')
-write_cache \"\$E/cache_version.armed\"
-echo \"armed ($command); reboot to apply\""
+probe)
+    remote 'check_firmware; installed; probe; echo "probe: ok"'
+    ;;
+dry-run | arm | persist)
+    remote "mode=$command"'
+check_firmware; installed; probe
+[ -e "$STOP" ] && die "stop file present; run enable first"
+rm -f "$E/persistent" "$E/dry-run"
+case "$mode" in
+persist) : > "$E/persistent"; chmod 0600 "$E/persistent" ;;
+dry-run) : > "$E/dry-run"; chmod 0600 "$E/dry-run" ;;
+esac
+write_cache "$E/cache_version.armed"
+echo "armed ($mode); reboot to apply"'
     ;;
 disable)
     remote '
-: > "$STOP"; chmod 0600 "$STOP"; rm -f "$E/persistent"
+: > "$STOP"; chmod 0600 "$STOP"; rm -f "$E/persistent" "$E/dry-run"
 [ -s "$E/cache_version.orig" ] && write_cache "$E/cache_version.orig"
 echo "disabled; cache: $(cache_state)"'
     ;;
@@ -131,7 +163,7 @@ uninstall)
 rm -rf "$E" "$STOP"; echo "uninstalled (evidence logs in /opt/tv-suite/var kept)"'
     ;;
 *)
-    sed -n '2,16p' "$0" >&2
+    sed -n '2,20p' "$0" >&2
     exit 2
     ;;
 esac

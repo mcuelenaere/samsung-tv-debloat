@@ -41,8 +41,9 @@ _tve_handoff() {
         { _tve_log alias_failed; /usr/bin/umount -l "$_tve_real" 2>/dev/null; return 0; }
 
     # 3. Independent watchdog from a UEP-exempt /run alias of the labelled
-    #    binary. Proceed only once it reports that it started.
-    { : > "$_tve_wd" && /usr/bin/mount --bind "$_tve_e/tv-early-init" "$_tve_wd"; } ||
+    #    binary. Read-only: Tizen 9 runs no unsigned ELF from a writable mount.
+    #    Proceed only once it reports that it started.
+    { : > "$_tve_wd" && /usr/bin/mount -o bind,ro "$_tve_e/tv-early-init" "$_tve_wd"; } ||
         { _tve_log watchdog_alias_failed; return 0; }
     if [ -e "$_tve_e/persistent" ]; then
         "$_tve_wd" watchdog --rearm "$_tve_e/cache_version.armed" "$_tve_v" \
@@ -56,9 +57,16 @@ _tve_handoff() {
     done
     [ -e /run/tv-suite/early-watchdog ] || { _tve_log watchdog_failed; return 0; }
 
+    # A dry run stops here: everything but the cover, so PID 1 stays stock.
+    [ -e "$_tve_e/dry-run" ] && { _tve_log dry_run; return 0; }
+
     # 4. Cover. PID 1 now execs the wrapper, which always ends in real systemd
-    #    or a reboot; the watchdog covers a hang.
-    /usr/bin/mount --bind "$_tve_e/tv-early-init" "$_tve_sd" || { _tve_log cover_failed; return 0; }
+    #    or a reboot; the watchdog covers a hang. Bound from the alias, so it is
+    #    read-only from the start: PID 1 can exec it at any moment. Should that
+    #    exec fail, init.wrapper exits and the kernel panics: reboot (into the
+    #    stock boot armed above) instead of hanging, the TVs' default.
+    { echo 5 > /proc/sys/kernel/panic; } 2>/dev/null
+    /usr/bin/mount --bind "$_tve_wd" "$_tve_sd" || { _tve_log cover_failed; return 0; }
 
     # 5. Late: PID 1 already runs stock systemd. Drop the cover so a later
     #    daemon-reexec does not run the wrapper.

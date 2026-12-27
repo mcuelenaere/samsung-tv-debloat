@@ -1,6 +1,7 @@
 # Early boot migration and recovery plan
 
-*Target: S95B/PontusM, `T-PTMDEUC-REL-202602250226`.*
+*Targets: S95B/PontusM, `T-PTMDEUC-REL-202602250226` (tv-living), and LS32FM702,
+`T-RSLMFWWC-0090-REL-202608271949` (tv-bureau, see "Tizen 9" below).*
 
 Research: [`research/re/early-boot-hook-analysis.md`](../research/re/early-boot-hook-analysis.md).
 Status: **Phases 1–5 done on the TV (2026-11-29). tv-living runs
@@ -619,6 +620,37 @@ Changes:
   `bypass` case runs a PID 1 that never execs the cover on a boot that
   completes: no reboot, cover detached, re-armed. A unit test covers both
   the bypass and its boot deadline.
+
+## Tizen 9 (tv-bureau)
+
+Prepared 2026-12-27; **the hook has not run at boot there yet**. Differences from
+tv-living that matter, all read or tried on the running TV:
+
+- `keymap_update.sh` is byte-identical; `init.wrapper`, `run_enlightenment.sh`
+  and `systemd` differ, with the same order: `/run`, then
+  `run_enlightenment.sh &`, `sleep 0.5`, `exec systemd`. On one boot
+  `enlightenment`, which starts right after the keymap step, started at 1.04 s
+  and systemd at 2.08 s, so the hook should have more room than on tv-living.
+- UEP refuses the writable binds tv-living accepts, at the `/run` alias and at
+  systemd's path. Tried in a private mount namespace with `tv-pkg`:
+
+  | Mount | Exec |
+  |---|---|
+  | `/run` alias, rw | EPERM |
+  | over `/usr/lib/systemd/systemd`, rw | EPERM |
+  | `/run` alias, `-o bind,ro` | runs |
+  | over `/usr/lib/systemd/systemd`, bound from that alias | runs |
+
+- `kernel.panic` is 0 on both TVs and neither has `/dev/watchdog`: a PID 1 that
+  cannot exec the wrapper would hang until the plug is pulled. The hook now sets
+  it to 5 s before the cover. Whether the TV then reboots is untested.
+- No unit outside the masked set that a normal boot needs `Requires=` a masked
+  one; `ipa.service` requires `com.samsung.tv.context-aware-service.service`,
+  which tv-blockd already masks there after boot.
+
+Still to do on the TV: this branch's tv-blockd (it writes the policy and hosts
+files), then `deploy.sh install`, `dry-run`, `arm` without a policy file, `arm`
+with it, `persist`.
 
 ## Explicitly out of scope
 

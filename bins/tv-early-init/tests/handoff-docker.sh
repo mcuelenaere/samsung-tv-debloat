@@ -94,6 +94,7 @@ e2e handoff
 grep -q 'real pid=1' "$out/real-ran"
 grep -q 'argv=/usr/lib/systemd/systemd --system --deserialize 7' "$out/real-ran"
 grep -q armed "$out/early-hook.log"
+grep -q ' /usr/lib/systemd/systemd ro[, ]' "$out/cover"   # Tizen 9 runs no other
 grep -q 'policy masks=1' "$out/early-init.log"
 grep -q 'hosts mounted' "$out/early-init.log"
 grep -qx '0.0.0.0 early.example' "$out/etc-hosts-early"   # PID 1 sees the early hosts
@@ -156,6 +157,14 @@ grep -q 'pid1 exe=' "$out/early-watchdog.log"
 ! grep -q Reboot "$out/early-watchdog.log"
 grep -q rearmed "$out/early-watchdog.log"
 armed
+
+# A dry run does all but the cover: stock PID 1, still disarmed.
+e2e dry-run
+grep -q dry_run "$out/early-hook.log"
+test ! -s "$out/cover" && test ! -e "$out/early-init.log"
+grep -q 'real pid=1' "$out/real-ran"
+grep -q booted "$out/early-watchdog.log"
+disarmed
 
 # A missing binary never covers systemd: stock boot, still disarmed.
 e2e missing-binary

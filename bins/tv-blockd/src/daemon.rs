@@ -1728,7 +1728,6 @@ fn read_redirects() -> String {
     fs::read_to_string(HOSTS_REDIRECT).unwrap_or_default()
 }
 
-/// The TV's own `/etc/hosts`, saved before the first mount.
 /// The TV's own hosts entries: PID 1's `/etc/hosts` while it is not ours
 /// (saved, so a firmware change is picked up), else the saved copy.
 fn original_hosts() -> String {
