@@ -94,9 +94,13 @@ internal static class TvArchiveRoot
                     throw new InvalidOperationException("tarlauncher did not start");
                 }
                 process.WaitForExit();
-                File.WriteAllText(logPath,
-                    "exit=" + process.ExitCode.ToString(CultureInfo.InvariantCulture)
-                    + "\nstdout/stderr were inherited by the host callback\n");
+                // The setup driver deletes the staging directory when it succeeds.
+                if (Directory.Exists(staging))
+                {
+                    File.WriteAllText(logPath,
+                        "exit=" + process.ExitCode.ToString(CultureInfo.InvariantCulture)
+                        + "\nstdout/stderr were inherited by the host callback\n");
+                }
                 return process.ExitCode;
             }
         }

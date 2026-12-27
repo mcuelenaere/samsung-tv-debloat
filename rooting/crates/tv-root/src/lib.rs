@@ -38,7 +38,9 @@ mod payload_tests {
         assert!(driver.contains("-p SmackProcessLabel=System::Privileged \\\n"));
         // Undo commands are /run/opt/tv-suite/bin/<daemon> like the units.
         assert!(driver.contains("BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin"));
-        assert!(driver.contains("\"$@\" </dev/null"));
+        // systemd-run checks that the program exists outside the unit, where
+        // the binds are not mounted: only a shell the TV has can start it.
+        assert!(driver.contains("/bin/sh -c 'exec \"$0\" \"$@\"' \"$@\" </dev/null"));
         // The wrapper is the only place tv-pkg runs.
         assert_eq!(driver.matches("\"/run$BOOT/tv-pkg\" \"$@\"").count(), 1);
         for verb in ["install", "status", "remove"] {

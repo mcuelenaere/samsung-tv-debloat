@@ -63,13 +63,15 @@ fail() {
 # - tv-authd from /opt/tv-auth, the same bind tv-authd.service uses;
 # - packages' undo commands from /opt/tv-suite/bin.
 # The leading "-" skips a directory a fresh TV does not have yet.
+# systemd-run itself refuses a program that does not exist outside the unit,
+# where these binds are not mounted; so the unit starts a shell that execs it.
 privileged() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
         -p "BindReadOnlyPaths=$BOOT:/run$BOOT" \
         -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
         -p "BindReadOnlyPaths=-/opt/tv-auth:/run/opt/tv-auth" \
-        "$@" </dev/null
+        /bin/sh -c 'exec "$0" "$@"' "$@" </dev/null
 }
 
 tvpkg() {
