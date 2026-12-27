@@ -20,3 +20,4 @@ serde.workspace = true
 serde_json.workspace = true
 tv-proto.workspace = true
 tv-tizen.workspace = true
+tv-tweak.workspace = true

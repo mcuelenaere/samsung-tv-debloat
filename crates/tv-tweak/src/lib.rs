@@ -60,7 +60,12 @@ pub struct Status {
 }
 
 pub fn log(message: &str) {
-    let path = Path::new(LOG);
+    log_to(LOG, message);
+}
+
+/// Adds a line to the log at `path`, which starts anew past 256 KiB.
+pub fn log_to(path: &str, message: &str) {
+    let path = Path::new(path);
     if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
         let _ = fs::rename(path, path.with_extension("log.1"));
     }

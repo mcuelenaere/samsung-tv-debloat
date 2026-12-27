@@ -9,12 +9,13 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
 use tv_tizen::peer::{listen, wait_readable};
+use tv_tweak::unix_now;
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -27,7 +28,6 @@ const HOSTS_REDIRECT: &str = "/run/tv-suite/hosts.redirect";
 const HOSTS_ORIGINAL: &str = "/run/tv-suite/hosts.original";
 const SOCKET: &str = "/run/tv-suite/blockd.sock";
 const LOG: &str = "/run/tv-suite/blockd.log";
-const MAX_LOG_BYTES: u64 = 256 * 1024;
 
 const TICK: Duration = Duration::from_secs(60);
 const LIST_REFRESH: Duration = Duration::from_secs(24 * 3600);
@@ -338,25 +338,7 @@ fn gpu_sampler() {
 const PERSISTENT_PREFIX: &str = "/opt/";
 
 fn log(message: &str) {
-    let path = Path::new(LOG);
-    if fs::metadata(path).is_ok_and(|metadata| metadata.len() > MAX_LOG_BYTES) {
-        let _ = fs::rename(path, path.with_extension("log.1"));
-    }
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-    {
-        let _ = writeln!(file, "{} {message}", unix_now());
-    }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
+    tv_tweak::log_to(LOG, message);
 }
 
 /// The last reconcile pass, for `status`.

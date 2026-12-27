@@ -456,6 +456,7 @@ dependencies = [
  "serde_json",
  "tv-proto",
  "tv-tizen",
+ "tv-tweak",
 ]
 
 [[package]]
