@@ -475,6 +475,7 @@ pub fn main() {
 
 fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let client = |request| tv_proto::call_and_print(SOCKET, &request);
     match args
         .iter()
         .map(String::as_str)
@@ -576,24 +577,6 @@ fn run() -> io::Result<()> {
             daemon.reconcile();
             next = Instant::now() + TICK;
         }
-    }
-}
-
-/// Client mode: one request over the control socket, response to stdout.
-fn client(request: Value) -> io::Result<()> {
-    let response = tv_proto::call(SOCKET, &request)?;
-    let value: Value = serde_json::from_slice(&response)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&value).unwrap_or_default()
-    );
-    if value["status"] == "ok" {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            value["error"].as_str().unwrap_or("failed").to_owned(),
-        ))
     }
 }
 
