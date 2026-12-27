@@ -15,7 +15,7 @@ use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
 use tv_tizen::peer::{listen, wait_readable};
-use tv_tweak::unix_now;
+use tv_tweak::{load_json, save_json, unix_now};
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -394,10 +394,7 @@ struct ListReport {
 /// boot dropped (a reboot already restarted them, and dropped the runtime
 /// masks).
 fn load_changes() -> Changes {
-    let mut changes: Changes = fs::read(CHANGES)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut changes: Changes = load_json(CHANGES);
     let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .unwrap_or_default()
         .trim()
@@ -555,15 +552,6 @@ fn run() -> io::Result<()> {
             next = Instant::now() + TICK;
         }
     }
-}
-
-fn save_json(path: &str, value: &impl Serialize) -> io::Result<()> {
-    let temporary = format!("{path}.tmp");
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    fs::write(&temporary, bytes)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-    fs::rename(temporary, path)
 }
 
 impl Daemon {
