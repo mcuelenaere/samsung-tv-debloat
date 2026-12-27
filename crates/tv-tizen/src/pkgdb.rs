@@ -97,6 +97,16 @@ pub fn packages(database: &str) -> Result<Vec<Package>, String> {
     result
 }
 
+/// Whether pkgmgr knows the app `app`.
+pub fn installed(app: &str) -> bool {
+    query_text(
+        PKGMGR_PARSER_DB,
+        "SELECT app_id FROM package_app_info WHERE app_id = ?1",
+        &[app],
+    )
+    .is_ok_and(|rows| !rows.is_empty())
+}
+
 /// The first column of every row `sql` returns, with `?1`, `?2`, ... bound
 /// to `parameters`.
 pub fn query_text(database: &str, sql: &str, parameters: &[&str]) -> Result<Vec<String>, String> {

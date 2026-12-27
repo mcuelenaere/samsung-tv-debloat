@@ -3,7 +3,7 @@
 # /run/systemd/system and starts it. Configuration:
 # /opt/tv-suite/etc/patchd.json (created with defaults on first start).
 [Unit]
-Description=tv-patchd TizenTube proxy for Samsung YouTube
+Description=tv-patchd tweaks to apps and the TV
 After=local-fs.target
 StartLimitIntervalSec=0
 
@@ -14,6 +14,9 @@ Environment=HOME=/root
 # directory through /run (etc/ and var/ stay writable at their real paths).
 BindReadOnlyPaths=/opt/tv-suite/bin:/run/opt/tv-suite/bin
 ExecStart=/run/opt/tv-suite/bin/tv-patchd
+# However it ended: tv-blockd then points the names tv-patchd answered itself
+# back at the real sites.
+ExecStopPost=/bin/rm -f /run/tv-suite/hosts.redirect
 Restart=always
 RestartSec=5
 

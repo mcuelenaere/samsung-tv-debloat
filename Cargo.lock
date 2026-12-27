@@ -478,6 +478,7 @@ version = "0.1.0"
 name = "tv-mitm"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tv-tizen",
  "tv-tweak",
 ]
@@ -488,10 +489,12 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "tv-mitm",
  "tv-proto",
  "tv-tizen",
  "tv-tweak",
  "tweak-custom-home",
+ "tweak-vtmgo",
  "tweak-youtube",
 ]
 
@@ -566,6 +569,16 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "tv-tizen",
+ "tv-tweak",
+]
+
+[[package]]
+name = "tweak-vtmgo"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tv-mitm",
  "tv-tizen",
  "tv-tweak",
 ]

@@ -13,6 +13,7 @@ default-members = [
     "crates/tv-tweak",
     "crates/tv-mitm",
     "tweaks/youtube",
+    "tweaks/vtmgo",
     "bins/tv",
     "bins/tv-bundle",
     "bins/tv-authd",
@@ -39,6 +40,7 @@ tv-ssh-key = { path = "crates/tv-ssh-key" }
 tv-tweak = { path = "crates/tv-tweak" }
 tv-mitm = { path = "crates/tv-mitm" }
 tweak-youtube = { path = "tweaks/youtube" }
+tweak-vtmgo = { path = "tweaks/vtmgo" }
 tweak-custom-home = { path = "tweaks/custom-home" }
 
 [profile.release]

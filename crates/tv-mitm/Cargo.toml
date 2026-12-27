@@ -5,9 +5,10 @@ edition = "2021"
 publish = false
 
 [lib]
-# The tests cover the HTTP half, which links nothing from the TV.
+# The tests cover what links nothing from the TV.
 doctest = false
 
 [dependencies]
+libc.workspace = true
 tv-tizen.workspace = true
 tv-tweak.workspace = true
