@@ -47,15 +47,6 @@ TizenTube (reisxd, GPL-3.0) from npm via jsdelivr:
 It goes before `</body>`, with a permissive CSP: Cobalt closes a page without
 one.
 
-## Launch flags (`flags.rs`)
-
-YouTube runs with Samsung's own flags. Up to v0.0.3 tv-patchd changed them in
-webappservice's database, to give YouTube a proxy and a content folder, as
-[Vetro](../../THIRD_PARTY_NOTICES.md) does. A YouTube with such a folder does
-not trust our CA, so a value with `--content=` in it is replaced by Samsung's,
-from the package manifest. The old content folder and certificates are deleted.
-Vetro's own files are not touched.
-
 ## Limits
 
 - tv-blockd has to run: it writes the redirect.
