@@ -1135,9 +1135,7 @@ impl Daemon {
                         .push(format!("mask {}: {error}", services.key));
                 }
                 for app in services.apps {
-                    let _ = Command::new("/usr/bin/app_launcher")
-                        .args(["-t", app])
-                        .output();
+                    close_app(app);
                 }
             }
             if !active.is_empty() {
@@ -1219,9 +1217,7 @@ impl Daemon {
             }
             if closed {
                 for app in disable.apps.iter().chain(disable.close) {
-                    let _ = Command::new("/usr/bin/app_launcher")
-                        .args(["-t", app])
-                        .output();
+                    close_app(app);
                 }
             }
             let disabled = disable
