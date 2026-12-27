@@ -7,7 +7,7 @@ use std::io;
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,13 +48,18 @@ pub fn execute_argv_in(
     run(child, timeout_ms)
 }
 
-fn isolated_command() -> Command {
-    let setsid = if Path::new("/usr/bin/setsid").exists() {
-        "/usr/bin/setsid"
+/// `name` in `/usr/bin`, or in `/bin` on a TV without it there.
+pub fn system_tool(name: &str) -> PathBuf {
+    let path = Path::new("/usr/bin").join(name);
+    if path.exists() {
+        path
     } else {
-        "/bin/setsid"
-    };
-    let mut command = Command::new(setsid);
+        Path::new("/bin").join(name)
+    }
+}
+
+fn isolated_command() -> Command {
+    let mut command = Command::new(system_tool("setsid"));
     command
         .env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")

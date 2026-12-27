@@ -18,6 +18,7 @@
 //! A single CA cannot be both, so M3 enrolls two: `author-root-ca.pem` and
 //! `user-root-ca.pem`.
 
+use crate::executor::system_tool;
 use crate::pkgmeta::{sha1_digest, SignatureContext};
 use base64::Engine as _;
 use std::fs;
@@ -254,12 +255,7 @@ fn is_enrolled_with(
 /// `pkgcmd -i`) runs in the root namespace with `PrivateMounts=no`. Mounts made
 /// from the daemon's own namespace are therefore invisible to the installer.
 fn root_namespace_command() -> Command {
-    let nsenter = if Path::new("/usr/bin/nsenter").exists() {
-        "/usr/bin/nsenter"
-    } else {
-        "/bin/nsenter"
-    };
-    let mut command = Command::new(nsenter);
+    let mut command = Command::new(system_tool("nsenter"));
     command.args(["-t", "1", "-m", "--"]);
     command
 }
