@@ -716,8 +716,8 @@ mutation). Key commands:
   partly #5 ("Disable Script UEP").
 * [`docs/samsung-tv-smack-policies.md`](../../docs/samsung-tv-smack-policies.md) —
   labels, transmute, live policy.
-* [`re/qn90b-core-daemons/notes/parseinfo.sh.md`](parseinfo.sh.md) and
-  [`re/qn90b-core-daemons/README.md`](README.md) — the original persistence lead.
+* [`re/qn90b-core-daemons/notes/parseinfo.sh.md`](qn90b-core-daemons/notes/parseinfo.sh.md) and
+  [`re/qn90b-core-daemons/README.md`](qn90b-core-daemons/README.md) — the original persistence lead.
 * [`docs/samsung-tv-root-ecosystem.md`](../../docs/samsung-tv-root-ecosystem.md)
   §5 — danielyc #17 (AT-HUB/gawk), the empirical basis of the bypass.
 

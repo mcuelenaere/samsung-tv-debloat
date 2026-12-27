@@ -1,5 +1,4 @@
-//! `org.tvauth.home`: the dock that answers the Home key
-//! (docs/tv-launcher-plan.md). Same executable as the manager; `main`
+//! `org.tvauth.home`: the dock that answers the Home key. Same executable as the manager; `main`
 //! picks this when AUL starts it under the dock's app id.
 //!
 //! tv-patchd makes this app the default for

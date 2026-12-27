@@ -24,8 +24,9 @@ While Custom Home is on, tv-patchd also mirrors Samsung Home's row
 reads the copies. A thread re-copies them 300 ms after Home rewrites one
 (inotify), and every pass checks them. Off or `undo` deletes them. With
 tv-blockd's `home_preload` on, Home's Media page runs only after Home was
-opened, so the caches (and the copies) keep their last contents until then. See
-`docs/tv-launcher-plan.md`.
+opened, so the caches (and the copies) keep their last contents until then.
+How Samsung's Home and the Home key work is in
+[`docs/samsung-home.md`](../../docs/samsung-home.md).
 
 ## TV suite's webappservice row
 

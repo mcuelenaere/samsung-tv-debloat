@@ -46,7 +46,8 @@ lasts if it is masked (tv-blockd's runtime masks) or its app disabled.
 - **What:** keeps a history of the channels and apps you watch and when, for
   recommendations, and sends some of it to Samsung's context server.
 - **Tracking:** yes. **Stop?** Probably safe; Samsung Home's recommendations
-  may get worse. Already listed as a candidate in rust-tv-suite-plan.md.
+  may get worse. Part of tv-blockd's
+  telemetry option.
 
 ### activity-inference-service — activity guessing
 - **Evidence:** `ActivitySegment`, `PresenceMode`, `SegmentMode`,

@@ -282,7 +282,7 @@ impl PromptKind {
         }
     }
 
-    /// Only root exec has persistent grants (§5.4 of the install plan).
+    /// Only root exec has persistent grants.
     pub fn allows_always(self) -> bool {
         matches!(self, Self::Exec)
     }

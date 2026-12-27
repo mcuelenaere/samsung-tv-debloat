@@ -1,5 +1,5 @@
 //! `tv-pkg`: install, list and remove the suite's components from local
-//! `.tvpkg` archives. See `docs/tv-pkg-plan.md`.
+//! `.tvpkg` archives. See `README.md`.
 //!
 //! Every device path goes through [`Context::path`], so tests run the real
 //! code against a temporary root with fake systemd and broker adapters.

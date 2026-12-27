@@ -15,7 +15,7 @@
 //!   `tizen-public`/`tizen-partner`, and that root must *not* also be in
 //!   `tizen-developer` (the validator rejects such a chain).
 //!
-//! A single CA cannot be both, so M3 enrolls two: `author-root-ca.pem` and
+//! A single CA cannot be both, so two are enrolled: `author-root-ca.pem` and
 //! `user-root-ca.pem`.
 
 use crate::executor::system_tool;
@@ -34,7 +34,7 @@ pub const DEFAULT_TIZEN_CA_DIR: &str = "/usr/share/ca-certificates/tizen";
 #[derive(Debug, Clone)]
 pub struct TrustPaths {
     /// Holds `user-root-ca.pem` (distributor), `author-root-ca.pem`,
-    /// `fingerprint_list.xml`, `tizen-ca/`, and the M3 signing keys.
+    /// `fingerprint_list.xml`, `tizen-ca/`, and the signing keys.
     pub root: PathBuf,
     /// Stock fingerprint list to replace with our copy.
     pub fingerprint_file: PathBuf,

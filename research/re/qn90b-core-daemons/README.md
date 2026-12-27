@@ -1,7 +1,8 @@
 # QN90B core daemon RE set
 
-Collected read-only from `root@192.0.2.10` on 2026-11-04. Files retain their
-original paths below `rootfs/`; `SHA256SUMS` covers every collected file.
+Collected read-only from `root@192.0.2.10` on 2026-11-04. The
+collected files (`rootfs/`) are Samsung's and are not in the repository; the
+per-daemon notes are in `notes/`, the summary in `FINDINGS.md`.
 
 The executables are 32-bit ARM EABI5 binaries for Tizen 6.5 / Linux 5.4.77.
 Most are PIE and stripped. Notable exceptions with symbols still present are
@@ -54,11 +55,3 @@ writable `/opt`. The script was collected unchanged at
 `rootfs/opt/etc/parseinfo.sh`. This is a more direct candidate than modifying a
 daemon binary, but any change still needs to account for SMACK/UEP and should
 be tested with a reversible backup.
-
-## Verify
-
-From this directory:
-
-```sh
-shasum -a 256 -c SHA256SUMS
-```

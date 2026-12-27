@@ -31,7 +31,7 @@ const FORBIDDEN_PKGID_PREFIXES: &[&str] = &["com.samsung.", "org.tizen.", "samsu
 
 /// Privileges that are platform-only in Tizen's privilege table, or that only
 /// Samsung distributes. Enrolling the user distributor CA in `tizen-partner`
-/// (§4) already allows public and partner privileges; refusing platform-only
+/// already allows public and partner privileges; refusing platform-only
 /// ones up front makes the failure understandable. This list is deliberately
 /// conservative and is *not* the security boundary.
 const PLATFORM_ONLY_PRIVILEGES: &[&str] = &[

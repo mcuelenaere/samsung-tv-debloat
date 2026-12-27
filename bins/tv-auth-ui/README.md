@@ -1,8 +1,6 @@
 # TV suite manager (`org.tvauth.ui`)
 
-The user-launched native Tizen `type="capp"` app of the suite (the plan's
-`tv-manager`; the binary keeps the `tv-auth-ui` name the daemon's `/run` alias
-expects). Approval prompts and toasts live in the persistent
+The user-launched native Tizen `type="capp"` app of the suite. Approval prompts and toasts live in the persistent
 [`tv-auth-popupd`](../tv-auth-popupd/README.md).
 
 The package also defines the identity both UIs run as: UID 5001 with the exact
@@ -277,7 +275,7 @@ on every launch too) does it wake the main loop through an `ecore_pipe`; the
 rows are rebuilt and each keeps its selection. An install or uninstall shows
 within about 2–3 s of its start, before `tvauth-cli` returns.
 
-See `docs/tv-launcher-plan.md`.
+How Samsung's Home and the Home key work: `docs/samsung-home.md`.
 
 ## Files
 
@@ -362,75 +360,3 @@ passed acceptance. It remains in git history at commit `7b39883`; a
 Partner-signed rollback TPK produced before removal was kept locally under
 `out/` (build products are not committed). To rebuild the old UI from source,
 check out that commit and use its `ui/build-ui-dotnet.sh`.
-
-## Validation status
-
-- **TV (store, 2026-11-09):** the manager loaded and verified the live catalog
-  (234 apps, 39 pages) and the page's icons over the TV's libcurl; `pkg.list`
-  matched 126 installed packages. Installing "/dev/null on TV" (`DvNullSh01`
-  1.4.0, 728 KB WGT) downloaded and hash-checked the file, staged it, and
-  raised the popup's install prompt (captured with
-  `enlightenment_info -dump_screen`); approving it re-signed (36 files) and
-  installed it through WAS with a Home row, and the row switched to
-  Open/Remove. Remove went through a prompt and `pkgcmd+home`. The
-  Permissions tab showed the Vetro grant and the audit lines of both changes.
-  (That build used a notification window; see the follow-up below.)
-- **TV (follow-ups, 2026-11-09):** continuous scrolling past the first chunk
-  and the category dropdown worked with injected keys. With the toplevel
-  window, YouTube received `visibility.notify(fully obscured)` and
-  `iconify_state_changed` when the manager opened, the Home button showed
-  Samsung's Home bar (confirmed on the TV), and BACK closed the manager.
-
-- **TV (manager-only split, 2026-11-09):** the rebuilt TPK installed through
-  the root role (`re_signed=true`, `backend=was`); launched via
-  `app_launcher -s`, it mapped the `/run` alias, showed the manager, and the
-  daemon logged `ui_grants_list` with no `ui_attached`.
-
-Earlier results (the combined prompt + manager UI):
-
-
-- **Host:** `cargo check`, `cargo clippy -D warnings`, and `cargo test` pass.
-  The ARMv7 soft-float artifact links against the seven TV libraries.
-- **TV (spike):** the native ELF loads from the `/run` alias, carries
-  `User::Pkg::org.tvauth.spike.popup`, and maps the aliased binary. Without the
-  alias, only launchpad happens.
-- **TV (Rust UI smoke test, 2026-11-08):** the built `tv-auth-ui` was packaged
-  as `org.tvauth.spike.ui` (so the live UI was untouched), installed through the
-  daemon's root-role client (`rootcli install tpk`:
-  `re_signed=true`, `backend=was`, `result=installed`), staged through a `/run`
-  alias, and launched through AUL. It created a 1920x1080 notification window
-  titled "Root access", logged `notification level TOP accepted`, and rendered
-  the manager card, empty-grant state, and Refresh button. RSS was 16–30 MB
-  across runs (well below the `.NET` UI's ~50 MB). The daemon rejected
-  `ui.hello` with `not_ui` as expected for the smoke package id, and the UI
-  displayed that status. `rootcli uninstall` removed the package, its Home row,
-  and the directory.
-- **TV (full UI, 2026-11-08):** the daemon with `ui_alias.rs` and the
-  root-only UI-package guard was deployed, the managed `.NET` UI was replaced by
-  this Rust build (`rootcli install tpk`: `re_signed=true`, `backend=was`,
-  `result=installed`), and the daemon logged `ui_alias=mounted`. The running
-  process maps `/run/tv-auth/ui-bin/tv-auth-ui`, carries
-  `User::Pkg::org.tvauth.ui`, and used 25–31 MB RSS.
-- **Exec prompt:** Deny returned `denied/user_denied`; Allow once returned a
-  root `id` and did not persist; Always allow persisted a grant and later
-  executions ran without a prompt.
-- **Package prompts:** install rendered name/id/version/type/size, signature
-  badge and privileges; Deny left nothing installed, Install returned
-  `status: ok` and created the Home row; uninstall rendered **REMOVE PACKAGE**
-  and removed the package with `backend=was`.
-- **Toasts and manager:** the execution toast appeared at 696×147 +1176+48 in
-  the top notification layer with `TOP` accepted; the manager listed both
-  grants, the toast-mode toggle changed `every` → `first`, and **Revoke**
-  removed the selected grant.
-- **Protection:** an ordinary package's `pkg.install` of `org.tvauth.ui` was
-  denied with `manifest_forbidden`; `pkg.uninstall` was denied with
-  `protected_package`; no prompt was shown and the UI stayed installed.
-- **Cold boot (boot ID `48ee2d01…`):** `tv-authd` restarted from
-  `/opt/tv-auth/tv-authd`, logged `ui_alias=mounted`, recreated the read-only
-  `/run` mount and symlink, kept the `org.tvauth.ui` Home row, loaded the Vetro
-  grant, and Vetro resumed executing without a prompt. The UI launched and
-  rendered the manager post-boot.
-- **Rollback:** the managed UI source remains at git commit `7b39883`, and the
-  previous daemon is at `/opt/tv-auth/tv-authd.m4-20261108`. A Partner-signed
-  managed TPK produced before removal was kept locally under `out/` (not
-  committed).

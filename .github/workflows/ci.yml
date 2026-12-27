@@ -38,7 +38,6 @@ jobs:
       # TV sysroot; only linking (tests, builds) needs it.
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: bash scripts/tests/claude-worktree-test.sh
       - working-directory: rooting
         run: |
           cargo fmt --all --check

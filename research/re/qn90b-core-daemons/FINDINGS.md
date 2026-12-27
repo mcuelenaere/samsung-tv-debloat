@@ -80,4 +80,3 @@ fconfig/buxton sockets; and the writability of `/opt/usr/share/HitComp` and
 Tooling in `notes/`: `triage.sh` (categorized strings + dynamic imports + local
 symbols), `ghidra-decompile.sh` + `DumpDecompile.java` (targeted/function-level
 Ghidra headless decompile; needs brew `openjdk@25`, path baked into the wrapper).
-`shasum -a 256 -c SHA256SUMS` verifies the inputs.

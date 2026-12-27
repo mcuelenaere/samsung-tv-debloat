@@ -20,16 +20,11 @@ pub const EVAS_HINT_FILL: c_double = -1.0;
 
 /// `Elm_Win_Type`: ELM_WIN_UNKNOWN is -1, basic is 0, notification is 11.
 pub const ELM_WIN_BASIC: c_int = 0;
-pub const ELM_SCROLLER_POLICY_OFF: c_int = 2;
-pub const ELM_ICON_NONE: c_int = 0;
 pub const ELM_WIN_NOTIFICATION: c_int = 11;
 pub const EEXT_CALLBACK_BACK: c_int = 0;
 pub const ECORE_WL2_WINDOW_TYPE_TOPLEVEL: c_int = 1;
 pub const ECORE_WL2_WINDOW_TYPE_NOTIFICATION: c_int = 5;
 pub const ELM_WRAP_WORD: c_int = 2;
-/// `Elm_Focus_Autoscroll_Mode`: SHOW jumps a scroller to the focused widget;
-/// BRING_IN (2) animates there.
-pub const ELM_FOCUS_AUTOSCROLL_MODE_SHOW: c_int = 0;
 /// `efl_util_notification_level_e`. These go to e20 unchanged; anything else
 /// (the deprecated 0-2, or the 1-4 this crate used to send) lands in
 /// E_LAYER_CLIENT_NOTIFICATION_LOW or NORMAL, below Samsung's own overlays.
@@ -84,7 +79,6 @@ extern "C" {
     /// Standalone (non-AUL) processes call these instead of `ui_app_main`.
     pub fn elm_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     pub fn elm_run();
-    pub fn elm_exit();
     pub fn elm_shutdown() -> c_int;
     pub fn elm_win_add(parent: *mut c_void, name: *const c_char, window_type: c_int)
         -> *mut c_void;
@@ -124,54 +118,17 @@ extern "C" {
     pub fn elm_box_horizontal_set(object: *mut c_void, horizontal: EinaBool);
     pub fn elm_box_padding_set(object: *mut c_void, horizontal: EvasCoord, vertical: EvasCoord);
     pub fn elm_box_pack_end(object: *mut c_void, child: *mut c_void);
-    /// Deletes every child.
-    pub fn elm_box_clear(object: *mut c_void);
 
     pub fn elm_label_add(parent: *mut c_void) -> *mut c_void;
     pub fn elm_label_line_wrap_set(object: *mut c_void, wrap: c_int);
     pub fn elm_label_wrap_width_set(object: *mut c_void, width: EvasCoord);
     pub fn elm_button_add(parent: *mut c_void) -> *mut c_void;
-    pub fn elm_image_add(parent: *mut c_void) -> *mut c_void;
-    pub fn elm_object_part_content_set(
-        object: *mut c_void,
-        part: *const c_char,
-        content: *mut c_void,
-    );
-    pub fn elm_box_pack_after(object: *mut c_void, child: *mut c_void, after: *mut c_void);
-    pub fn elm_box_unpack(object: *mut c_void, child: *mut c_void);
-    pub fn elm_progressbar_add(parent: *mut c_void) -> *mut c_void;
-    pub fn elm_progressbar_value_set(object: *mut c_void, value: c_double);
-    pub fn elm_progressbar_pulse_set(object: *mut c_void, pulse: EinaBool);
-    pub fn elm_progressbar_pulse(object: *mut c_void, state: EinaBool);
     pub fn elm_entry_add(parent: *mut c_void) -> *mut c_void;
     pub fn elm_entry_single_line_set(object: *mut c_void, single_line: EinaBool);
     pub fn elm_entry_scrollable_set(object: *mut c_void, scrollable: EinaBool);
     pub fn elm_object_part_text_get(object: *const c_void, part: *const c_char) -> *const c_char;
-    pub fn elm_scroller_add(parent: *mut c_void) -> *mut c_void;
-    pub fn elm_scroller_policy_set(scroller: *mut c_void, horizontal: c_int, vertical: c_int);
-    pub fn elm_scroller_bounce_set(scroller: *mut c_void, horizontal: EinaBool, vertical: EinaBool);
-    /// Take the content's minimum size in that direction (a scroller
-    /// otherwise computes its own and ignores size hints).
-    pub fn elm_scroller_content_min_limit(scroller: *mut c_void, width: EinaBool, height: EinaBool);
-    pub fn elm_hoversel_add(parent: *mut c_void) -> *mut c_void;
-    pub fn elm_hoversel_hover_parent_set(hoversel: *mut c_void, parent: *mut c_void);
-    pub fn elm_hoversel_item_add(
-        hoversel: *mut c_void,
-        label: *const c_char,
-        icon_file: *const c_char,
-        icon_type: c_int,
-        callback: EvasSmartCb,
-        data: *const c_void,
-    ) -> *mut c_void;
-    pub fn elm_image_file_set(
-        image: *mut c_void,
-        file: *const c_char,
-        group: *const c_char,
-    ) -> EinaBool;
     pub fn elm_object_part_text_set(object: *mut c_void, part: *const c_char, text: *const c_char);
     pub fn elm_object_focus_set(object: *mut c_void, focus: EinaBool);
-    pub fn elm_object_scale_set(object: *mut c_void, scale: c_double);
-    pub fn elm_config_focus_autoscroll_mode_set(mode: c_int);
 }
 
 #[link(name = "evas")]
@@ -196,7 +153,6 @@ extern "C" {
     /// Row stride in bytes.
     pub fn evas_object_image_stride_get(object: *const c_void) -> c_int;
     pub fn evas_object_image_data_get(object: *const c_void, for_writing: EinaBool) -> *mut c_void;
-    pub fn evas_object_image_data_set(object: *mut c_void, data: *mut c_void);
     pub fn evas_object_image_smooth_scale_set(object: *mut c_void, smooth: EinaBool);
     /// Nine-slice: these edges keep their size when the image is scaled.
     pub fn evas_object_image_border_set(

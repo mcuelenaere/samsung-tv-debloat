@@ -14,16 +14,15 @@ install time. Static boot policy lives in `/etc/smack/accesses.d/` (104 rules in
 3 files); everything else is generated per installed app and loaded by
 `security-manager-rules-loader` at boot.
 
-Raw copies of everything pulled from the TV live in this repo:
+The analysis below was made from these sources on the TV. The raw copies are not
+in this repo.
 
-| Local copy | Source on TV |
-|---|---|
-| [`smack/etc-smack/accesses.d/`](../smack/etc-smack/accesses.d/) | `/etc/smack/accesses.d/` — static boot rules |
-| [`smack/etc-smack/netlabel.d/`](../smack/etc-smack/netlabel.d/) | `/etc/smack/netlabel.d/` — static netlabel config |
-| [`smack/kernel/load2.dump`](../smack/kernel/load2.dump) | `/sys/fs/smackfs/load2` — **full live ruleset** (6 929 rules) |
-| [`smack/kernel/cipso2.dump`](../smack/kernel/cipso2.dump) | `/sys/fs/smackfs/cipso2` — live CIPSO network label map (827 entries) |
-| [`smack/kernel/netlabel.dump`](../smack/kernel/netlabel.dump) | `/sys/fs/smackfs/netlabel` + `ipv6host` — live netlabel rules |
-| [`smack/kernel/settings.txt`](../smack/kernel/settings.txt) | `/sys/fs/smackfs/*` — runtime settings snapshot |
+- `/etc/smack/accesses.d/`: static boot rules
+- `/etc/smack/netlabel.d/`: static netlabel config
+- `/sys/fs/smackfs/load2`: **full live ruleset** (6 929 rules)
+- `/sys/fs/smackfs/cipso2`: live CIPSO network label map (827 entries)
+- `/sys/fs/smackfs/netlabel` and `ipv6host`: live netlabel rules
+- `/sys/fs/smackfs/*`: runtime settings snapshot
 
 > `/etc/smack/cipso.d/` exists but is **empty** on this unit.
 
@@ -167,9 +166,7 @@ visible in the live ruleset): `dbus`, `connman`, `wpasupplicant`,
 
 ### 5.1 `default-ac-domains` — the base 83 rules
 
-Who can do what between the base domains (complete file:
-[`smack/etc-smack/accesses.d/default-ac-domains`](../smack/etc-smack/accesses.d/default-ac-domains)).
-Condensed:
+Who can do what between the base domains (condensed):
 
 | Subject | Object | Access | Purpose |
 |---|---|---|---|
@@ -233,8 +230,7 @@ Grants the **soft-AP (tethering/WiFi-direct) provider** the labels it needs:
 
 ## 6. The live ruleset (what's actually enforced)
 
-Full dump: [`smack/kernel/load2.dump`](../smack/kernel/load2.dump) — read from
-`/sys/fs/smackfs/load2` (the kernel's rule list; the only authoritative source).
+Read from `/sys/fs/smackfs/load2` (the kernel's rule list; the only authoritative source).
 
 ### 6.1 Numbers
 

@@ -124,24 +124,3 @@ systemctl daemon-reload && systemctl start tv-auth-popupd
 The `org.tvauth.ui` package must stay installed: it owns the SMACK rules and
 the `window.priority.set` privilege for the label. The log is
 `/tmp/tvauth-popupd.log`; EFL's own stderr chatter goes to `/dev/null`.
-
-## Validation (tv-living, 2026-11-09)
-
-- A standalone overlay probe (`crates/tv-efl/examples/overlay-probe.rs`) under
-  `systemd-run` with this identity created a notification window and set/unset
-  the XF86Back keygrab.
-- The unit started as uid 5001 with `User::Pkg::org.tvauth.ui`, mapped
-  `/run/opt/tv-auth/tv-auth-popupd`, and registered with both the previous and
-  the new daemon; after a `tv-authd` restart it re-attached within 2 s.
-- Toasts: a Vetro first-use notice and a root `pkg.install` notice rendered at
-  without launching any app.
-- Prompts (requester: `tvauth-cli exec id` under `systemd-run` with an installed
-  package's label): the window was visible within ~1 s of `prompt_sent`;
-  timeout → `prompt_timeout` denial and the window unmapped 2 s later;
-  `input_keyevent XF86Back` → `user_denied`; `Right` + `Return` → Allow once,
-  `id` ran as root. **Always allow** was not exercised (it would persist a
-  grant).
-- Idle CPU stayed at 0 ticks over 10 s after a prompt.
-- After the level fix: two consecutive prompts and two toasts each at layer
-  800; a store install prompt stacked over the manager (layer 650) on the
-  composited screen, and an injected BACK reached the prompt (`user_denied`).

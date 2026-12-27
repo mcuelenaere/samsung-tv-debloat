@@ -114,7 +114,7 @@ Dropbear source at `/opt/tv-sshd/bin/dropbear` replaces
 replace a binary that root executes at boot. Each unit reaches it through a
 read-only bind mount under `/run/opt/<service>` rather than a copy.
 
-M2 also installs the managed `org.tvauth.ui` package. It connects directly to the
+The approval UI, `org.tvauth.ui`, connects directly to the
 broker as `User::Pkg::org.tvauth.ui`, is the only package allowed to use the UI
 methods, and updates `/opt/tv-auth/grants.json` live for Always allow and revoke.
 The unit source explicitly sets `XDG_RUNTIME_DIR=/run` and `HOME=/root` so the
@@ -216,7 +216,7 @@ For a TV set up before that copy was kept, pass `--original-hook <file>`.
 - Each unit exposes its payload via a **private read-only bind mount** under
   `/run/opt/<service>` (`BindReadOnlyPaths=`), not by copying into `/run`; the
   mount is invisible from the host shell and disappears when the unit stops.
-- M2's approval UI updates `/opt/tv-auth/grants.json` live through the daemon
+- The approval UI updates `/opt/tv-auth/grants.json` live through the daemon
   and does not require a restart. Manually edited grants are still only read at
   daemon startup, so restart `tv-authd.service` after external edits.
 - OTA updates may replace or remove `AT-HUB.service`, `/opt/etc/parseinfo.sh`, or

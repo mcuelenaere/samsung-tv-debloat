@@ -132,23 +132,6 @@ pub fn stage_files(
     Ok(())
 }
 
-pub fn stage_payload(
-    device: &mut Device,
-    remote_dir: &str,
-    payloads: &PayloadSet,
-    runtime: Runtime,
-) -> Result<()> {
-    let (dll, config) = payloads.files(runtime)?;
-    stage_files(
-        device,
-        remote_dir,
-        &[
-            (dll, FDET_DLL.to_owned()),
-            (config, FDET_RUNTIME_CONFIG.to_owned()),
-        ],
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootEvidence {
     pub output: String,
@@ -177,6 +160,8 @@ impl RootEvidence {
 /// Runs one command through the managed FDET payload and requires both root
 /// evidence and exit status zero.
 pub fn invocation(remote_probe: &str, command: &str) -> Result<String> {
+    // The payload finds its own task by this name in the 15-byte `comm` field.
+    // Keep it at 14 characters: an 11-character tag was not found reliably.
     let tag = format!("qnroot{}", inject::random_hex(4)?);
     Ok([
         "/usr/bin/dotnet".to_owned(),

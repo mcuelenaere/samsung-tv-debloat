@@ -2,18 +2,9 @@
 
 `tv-authd` runs with system privileges, listens on a local Unix socket,
 identifies callers through `SO_PEERCRED`/`SO_PEERSEC`, and executes a shell
-command only after an exact package-level grant. M1 validated the headless
-broker. M2 added the interactive approval flow, persistent **Always allow**
-grants, and the managed .NET grant manager under `research/root-broker/ui/`.
-The live branch also has per-app
-execution toasts; M4 binds grants to the installed package signature and adds
-failure-path/probe coverage. Protocol v2 adds package management (see
-`../../docs/tv-authd-pkg-install-plan.md`): `pkg.install` with staging, manifest
-inspection, trust enrollment, and a package-aware prompt (M1), plus
-`pkg.uninstall`, `pkg.list`, and the prompt-free uid-0 root role (M2), plus
-on-device re-signing of unsigned/foreign-signed packages (M3). All three are
-TV-validated for the `pkgcmd` TPK path; WGT installs and Samsung Home
-registration remain M4.
+command only after an exact package-level grant. It also installs, removes and
+lists packages, after a prompt that shows what is in them, and controls remote
+access (SSH and SDB).
 
 The wire contract is in [`PROTOCOL.md`](PROTOCOL.md).
 
@@ -87,20 +78,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src rust:1-bookworm \
 This cross-compiles a static stripped ARMv7 musl binary into `out/tv-authd`
 from a pinned native (amd64/arm64) Rust container (`toolchain/cross-build.sh`), linking with `rust-lld`, then
 checks its `--help` output under ARM emulation. A full build takes about 8 s
-(the previous fully emulated build took about 100 s). With package-install M1
-through M4 on top of M4 and the review-fixes hardening the binary is 864,820
-bytes, SHA-256
-`36ed2cdc1e2e828255b936f0035a12c192309fdfa2e8a9c9a3f810acd74d38b7`
-(TV-validated for install/uninstall/list/re-signing, the root role, and Samsung
-Home registration; see the package-install plan). The validated M3 build was
-855,716 bytes, SHA-256
-`ab637c0287f439221a4b545e5a63a1440acaaf45f007ae95176e9f946d0bdcec`; the
-validated M2 build was 787,372 bytes, SHA-256
-`50e246fa4275dbd2bf6cedf05dc4b0a080a354d4bf9ef1d2f092ec8f0c37e915`; the
-validated M1 build was 762,228 bytes, SHA-256
-`4b2a51e4d73f498fd0688206bd6b93f55e272029d85e638c847196343efafd62`; the
-validated M4 build was 584,452 bytes, SHA-256
-`7903c0bac20e27ba3fb1de6b8def5424507e9d9f5c8ab77034c9f5cf5000f464`.
+(the previous fully emulated build took about 100 s).
 
 ## CLI defaults
 
@@ -138,8 +116,8 @@ packages are capped at 128 MiB by default (`--max-package-bytes`, up to
 256 MiB). Package operations never use the grant store and are always
 interactive for app clients; see `PROTOCOL.md`.
 
-Unsigned and foreign-signed packages are re-signed on-device after approval
-(M3). Tizen validates two chains with different domains: the author root must be
+Unsigned and foreign-signed packages are re-signed on-device after approval.
+Tizen validates two chains with different domains: the author root must be
 in `tizen-developer`, and the distributor root in `tizen-public`/`tizen-partner`
 but *not* in `tizen-developer`. The daemon therefore enrolls two CAs and writes
 `author-signature.xml` (`role-author`, all files) and `signature1.xml`
@@ -167,9 +145,10 @@ the real `/etc`) created in ~1 ms; no file data is copied:
   (`is_sdk_app`); the daemon then falls back to `pkgcmd -u` plus an explicit
   Home cleanup (delete the `widgetinfo` row, remove the cached icon, set
   `memory/was/app_change=1`);
-- `--no-was` restores the `pkgcmd`-only backend. WGT packages cannot be
-  installed on this firmware through any backend (`pkgcmd`, `sdb install`, or
-  `wascmd` all return `-4 Load archive info fail`), so WGT remains blocked.
+- `--no-was` restores the `pkgcmd`-only backend.
+
+The firmware side of this (signature domains, `wascmd`, Samsung Home's
+database) is in [`docs/samsung-home.md`](../../docs/samsung-home.md).
 
 `pkg.uninstall` reads the installed package's metadata from
 `/opt/dbspace/.pkgmgr_parser.db` through `sqlite3 -readonly` (the
@@ -192,7 +171,7 @@ queue a `ui.notice` (`kind: "install"`/`"uninstall"`) so the user sees a toast;
 `exec` remains package-only. `tvauth-cli` (`../tv-auth-cli`) is a static ARMv7 client for
 this role (run it from `/run`: the VDFS in `/opt` rejects unsigned ELFs).
 
-Trust enrollment and M3 signing need `/opt/tv-auth/trust/` containing
+Trust enrollment and signing need `/opt/tv-auth/trust/` containing
 `user-root-ca.pem` (distributor root), `author-root-ca.pem` (author root),
 `fingerprint_list.xml`, `tizen-ca/` (both roots), and the four signing files
 `user-author.key`/`.pem` and `user-distributor.key`/`.pem` (keys `0600`). The daemon verifies the material and
@@ -206,9 +185,7 @@ re-established at daemon start and before each install; `tv-authd
 --enroll-trust` runs the same check once and exits.
 
 Host validation covers staging, zip hygiene, manifest parsing, policy refusals,
-approval plumbing, and `pkgcmd` invocation with a fake installer. TV validation confirmed the PID-1 root-namespace enrollment, the TPK install
-flow, the prompt, deny and error paths, and cold-boot persistence (see
-`../../docs/tv-authd-pkg-install-plan.md` §14).
+approval plumbing, and `pkgcmd` invocation with a fake installer.
 
 ### Native UI staging and self-protection
 
@@ -344,22 +321,7 @@ kind/comment/fingerprint prompt (`kind: "ssh_key"`) and merges only the keys the
 user allowed, atomically and without duplicates. The host never edits
 `authorized_keys` directly. See `PROTOCOL.md`.
 
-## Test clients
-
-`test-clients/` contains two managed `.NET` service applications that send a
-broker `exec` request and save the response under `/tmp/tvauth-<probe>.response`:
-
-```sh
-./test-clients/build-test-clients.sh
-```
-
-They were used for M1 with a pre-seeded grant. In M2 they are useful as
-untrusted requesters: the daemon should prompt instead of returning
-`not_granted`. `tvauth-cli exec <command>` under `systemd-run -p User=owner
--p SmackProcessLabel=User::Pkg::<installed pkgid>` does the same without a
-.NET build. Their hard-coded response handling is unchanged, and the request
-file can carry any method, so the same probe drove `pkg.uninstall` and
-`pkg.list` for M2 validation.
+## Test client
 
 `../tv-auth-cli` (`tvauth-cli`) is a small static Rust client for the uid-0 role:
 
@@ -371,122 +333,6 @@ file can carry any method, so the same probe drove `pkg.uninstall` and
 /run/tvauth-cli uninstall org.example.app
 ```
 
-`./test-clients/build-upgrade-client.sh` builds a 0.1.1 `brokerone` with changed
-content for the M4 package-upgrade test (same package ID/signer, different
-signed DLL/manifest, so the grant fingerprint must change).
-
-## Deployment status
-
-M1 deployed and cold-boot validated on 2026-11-05:
-
-1. `/opt/tv-auth` is root-owned mode `0711` (with `grants.json` `0600`,
-   `staging/` `0711`, and `trust/` `0700`); `/opt/tv-units` is `0700`. SMACK
-   `System::Shared`.
-2. `/opt/tv-auth/tv-authd` is installed mode `0755`; grants file is `0600`.
-3. The dynamic AT-HUB hook discovers `/opt/tv-units/*.service`; it starts the
-   broker in its own systemd cgroup without putting it in AT-HUB's cgroup.
-4. Live tests confirmed granted execution, denied execution, correct
-   package-label attribution, socket mode `0660 root:users`, and daemon restart.
-5. Test packages, grants, and temporary files were removed after validation.
-
-M2 is deployed and TV-validated. The signed `org.tvauth.ui` package is installed,
-the broker runs the M2 binary, and the grants file is empty after test cleanup.
-Validated on the target:
-
-- Deny returned `denied`/`user_denied` without execution.
-- Allow once returned a root `id` result, persisted no grant, and prompted again
-  on the next request.
-- Always allow persisted the exact label and executed; later requests ran with no
-  prompt, including after a daemon restart and a cold boot.
-- Manager revoke returned `revoked=true`, emptied the grant file, and the next
-  request prompted.
-- Prompt timeout returned `denied`/`prompt_timeout`; killing the UI during a
-  pending prompt returned `ui_unavailable`/`ui_disconnected`. Neither executed.
-- `input_keyevent` verified RETURN, Right/Left focus movement, and BACK. The
-  manager list renders about two seconds after launch, so scripts must wait for
-  the grants response before injecting keys.
-
-The package-install M2 work (uninstall, `pkg.list`, root role) was deployed and
-TV-validated on 2026-11-08:
-
-- root `pkg.list` and app `pkg.list` returned 126/127 installed user packages
-  in milliseconds;
-- root `pkg.install` and `pkg.uninstall` ran without a prompt and produced
-  `PACKAGE CHANGE` toasts ("root installed a package", "root removed a
-  package");
-- an app-role uninstall prompt showed requester, name, id, version, and type;
-  Deny returned `user_denied` with the package intact and Remove returned
-  `status: ok`;
-- `pkgcmd -u -n <pkgid>` is the working uninstall form; `-p` is a package path.
-
-M3 (on-device re-signing) was deployed and TV-validated on 2026-11-08:
-
-- a foreign-signed TPK installed through the broker prompt returned
-  `status: ok` with `re_signed: true` and `result=signed files=7`; `pkgcmd`
-  accepted both new chains and the package installed;
-- the installed `author-signature.xml` carries two certificates and the
-  `role-author` property, and the UI badge read "Third-party signature — it
-  will be re-signed with this TV's CA";
-- stripping the signatures from the Partner-signed UI package and installing it
-  over the installed UI was refused with
-  `denied/author_mismatch_requires_reinstall` before any prompt;
-- the domain rule was found the hard way: a single CA in all three domains
-  makes every re-signed package fail with `-12 Invalid certificate chain`,
-  because the distributor root may not be in `tizen-developer`.
-
-Uninstalling a package that was installed through `sdb` leaves its Samsung Home
-`widgetinfo` row behind, because `pkgcmd` does not contact `webappservice`; M4
-owns that cleanup. The stale row from the probe was removed manually after
-validation.
-
-M4 (the `webappservice` backend) was deployed and TV-validated on 2026-11-08:
-
-- a broker TPK install returned `backend=was`, and Samsung Home gained the
-  `widgetinfo` row (`app_featured=1`, `app_type=2`, `install_type=user`,
-  `is_display=1`, `install_state=3`) plus the cached icon;
-- a broker uninstall returned `backend=was` and removed the package, the Home
-  row, and the icon;
-- a cold boot (2026-11-08 22:47) reproduced the whole flow: the AT-HUB hook
-  started the daemon (`start units rc=0`), `starting`/`staging_ready`/
-  `was_ready`/`listening` happened within one second (symlink overlay), trust re-enrolled in PID 1 with both roots
-  (`author-root-ca.pem` + `user-root-ca.pem` in `tizen-ca`, fingerprints 1 + 2),
-  the `org.tvauth.ui` Home row survived, Vetro resumed executing, and broker
-  install/uninstall still produced and removed the Home row and icon;
-- a package installed with `pkgcmd` (the `is_sdk_app` case) uninstalled through
-  the fallback (`backend=pkgcmd+home`), which deleted the manual Home row and
-  icon;
-- WGT remains blocked: a minimal WGT, a previously built test WGT, and a
-  repackaged copy of the installed Vetro WGT all fail with
-  `-4 Load archive info fail` through `wascmd`/`webappservice`, matching the
-  earlier `pkgcmd` and `sdb install` failures.
-
-Cold boot on 2026-11-05 used boot ID
-`7687b045-4e4b-4a7e-9416-68ecc3fc6efc`; AT-HUB logged `start units rc=0`, both
-services were active, the unit environment included
-`XDG_RUNTIME_DIR=/run HOME=/root`, and the persisted grant allowed an execution
-without launching the UI. The test requester package, test grant, `/tmp` files,
-and `/run/tvauth-test` were removed afterwards.
-
-M3/Vetro is live on the toast branch (`1471212`), and M4 was deployed on top of
-it on 2026-11-08 with a short restart:
-
-- Binary `7903c0ba…` (584,452 bytes). Vetro's label-only grant migrated on its
-  next command to `sha256:ed44a7da…` with `notify: first` preserved; Vetro
-  commands and toasts continued, and `notice_sent` was suppressed after the
-  first-use notice.
-- `fsprobe`/`uiprobe` passed; post-M4 `/run/tv-auth` is `0711`, the daemon log is
-  `0600` and app-read denied.
-- `brokerone` 0.1.0 was granted Always; the changed 0.1.1 upgrade logged
-  `grant_stale reason=package_identity_changed` and prompted, while an identical
-  0.1.1 reinstall kept the grant. The test package/grant were removed.
-- Normal operation: `tv-authd` 328 kB RSS / 356 kB HWM, 3 threads, ~0.4% CPU
-  during Vetro polling. Under 64 MiB tmpfs pressure it stayed at 304 kB RSS /
-  384 kB HWM; the UI stayed at 50,288 kB RSS / 53,036 kB HWM; no restart/OOM.
-- The manager-refresh UI was installed in place on 2026-11-08 using the
-  Apps2Samsung **Partner** certificate (the installed UI's author certificate
-  matches exactly). Use the Partner profile for future UI updates.
-- Cold boot passed on 2026-11-08 (boot ID `c0b55e8d-22a6-4fb6-8c70-a755bbfcab86`):
-  AT-HUB `start units rc=0`, both services active with 0 restarts, the M4 binary
-  and Partner-signed UI survived, the v2 Vetro grant loaded with `notify: first`
-  and no migration/stale events, Vetro commands resumed `exit_code=0`, and the
-  post-boot UI showed the manager with **Toast: first use**.
+To act as an untrusted app, which the daemon should prompt for, run
+`tvauth-cli exec <command>` under `systemd-run -p User=owner
+-p SmackProcessLabel=User::Pkg::<installed pkgid>`.
