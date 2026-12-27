@@ -67,34 +67,13 @@ const PACKAGES_SQL: &str = "SELECT p.package, p.package_type, coalesce(p.package
 
 /// Every package in `database` (normally [`PKGMGR_PARSER_DB`]).
 pub fn packages(database: &str) -> Result<Vec<Package>, String> {
-    let db = Db::open(database, SQLITE_OPEN_READONLY)?;
-    let sql = c_string(PACKAGES_SQL)?;
-    let mut statement = ptr::null_mut();
-    if unsafe { sqlite3_prepare_v2(db.0, sql.as_ptr(), -1, &mut statement, ptr::null_mut()) } != 0 {
-        return Err(db.error());
-    }
-    let mut rows = Vec::new();
-    let result = loop {
-        match unsafe { sqlite3_step(statement) } {
-            SQLITE_ROW => {
-                // SAFETY: column text stays valid until the next step.
-                let text = |column| unsafe {
-                    borrowed(sqlite3_column_text(statement, column).cast::<c_char>())
-                };
-                rows.push(Package {
-                    pkgid: text(0),
-                    pkg_type: text(1),
-                    version: text(2),
-                    main_app_id: text(3),
-                    label: text(4),
-                });
-            }
-            SQLITE_DONE => break Ok(rows),
-            _ => break Err(db.error()),
-        }
-    };
-    unsafe { sqlite3_finalize(statement) };
-    result
+    query(database, PACKAGES_SQL, &[], |text| Package {
+        pkgid: text(0),
+        pkg_type: text(1),
+        version: text(2),
+        main_app_id: text(3),
+        label: text(4),
+    })
 }
 
 /// Whether pkgmgr knows the app `app`.
@@ -107,17 +86,27 @@ pub fn installed(app: &str) -> bool {
     .is_ok_and(|rows| !rows.is_empty())
 }
 
-/// The first column of every row `sql` returns, with `?1`, `?2`, ... bound
-/// to `parameters`.
+/// The first column of every row `sql` returns (see [`query`]).
 pub fn query_text(database: &str, sql: &str, parameters: &[&str]) -> Result<Vec<String>, String> {
+    query(database, sql, parameters, |text| text(0))
+}
+
+/// What `row` makes of every row `sql` returns, with `?1`, `?2`, ... bound
+/// to `parameters`. `row` reads the text of a column by its number, from 0.
+pub fn query<T>(
+    database: &str,
+    sql: &str,
+    parameters: &[&str],
+    row: impl Fn(&dyn Fn(c_int) -> String) -> T,
+) -> Result<Vec<T>, String> {
     let db = Db::open(database, SQLITE_OPEN_READONLY)?;
     let statement = db.prepare(sql, parameters)?;
+    // SAFETY: column text stays valid until the next step.
+    let text = |column| unsafe { borrowed(sqlite3_column_text(statement, column).cast()) };
     let mut rows = Vec::new();
     let result = loop {
         match unsafe { sqlite3_step(statement) } {
-            SQLITE_ROW => {
-                rows.push(unsafe { borrowed(sqlite3_column_text(statement, 0).cast::<c_char>()) })
-            }
+            SQLITE_ROW => rows.push(row(&text)),
             SQLITE_DONE => break Ok(rows),
             _ => break Err(db.error()),
         }
