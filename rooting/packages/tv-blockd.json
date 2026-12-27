@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "tv-blockd",
-  "version": "0.1.0",
+  "version": "@VERSION@",
   "kind": "native",
   "directories": [
     {"path": "/opt/tv-suite/bin", "mode": "0755", "smack": "System::Shared"},

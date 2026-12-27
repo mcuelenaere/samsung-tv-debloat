@@ -338,7 +338,7 @@ NEEDED:          capi-appfw-application, elementary, evas, capi-ui-efl-util,
 Install with the root-role client:
 
 ```sh
-/run/tvauth-cli install tpk /tmp/org.tvauth.ui-0.1.0.tpk
+/run/tvauth-cli install tpk /tmp/org.tvauth.ui.tpk
 ```
 
 The package is `org.tvauth.ui`; after install the daemon re-runs the `/run`
@@ -351,7 +351,7 @@ Order matters when deploying to a system that still has the managed UI:
 1. deploy a `tv-authd` build containing `ui_alias.rs` and the root-only UI
    package guard, and restart it;
 2. `/run/tvauth-cli uninstall org.tvauth.ui` (root role);
-3. `/run/tvauth-cli install tpk /tmp/org.tvauth.ui-0.1.0.tpk`;
+3. `/run/tvauth-cli install tpk /tmp/org.tvauth.ui.tpk`;
 4. confirm the daemon log contains `ui_alias=mounted` and the UI launches with
    `/proc/<pid>/maps` pointing at `/run/tv-auth/ui-bin/tv-auth-ui`.
 

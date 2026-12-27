@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "tv-auth-popupd",
-  "version": "0.1.0",
+  "version": "@VERSION@",
   "kind": "native",
   "files": [
     {"source": "tv-auth-popupd", "destination": "/opt/tv-auth/tv-auth-popupd", "mode": "0755", "smack": "System::Shared"}

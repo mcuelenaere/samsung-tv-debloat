@@ -110,7 +110,9 @@ Look at the `Compatibility:` line. `tv setup` only runs when it is `tested` or
 ```
 
 `--key` is optional. It authorizes that public key for SSH login. Setup takes
-up to a few minutes and ends with `setup=ok`. Reboot the TV once afterwards:
+up to a few minutes and ends with `setup=ok`. On some TVs it
+also needs `openssl` on your computer, and says so if that is missing: macOS and
+most Linux systems have it, on Windows you install it yourself. Reboot the TV once afterwards:
 Samsung Home only adds **TV suite** to Apps after a restart. Re-running it is how you update.
 It leaves unchanged components alone and is meant to keep your settings, grants
 and keys.
@@ -257,6 +259,11 @@ together; a sparse checkout simply omits the rooting ones.
 `tv ssh-key add` validates the public key locally and pushes it to
 `/home/owner/share/tmp/sdk_tools/ssh-key.pub`. Nothing is authorized until the
 user accepts the fingerprint prompt on the TV.
+
+### Releasing
+
+Raise the version in [`VERSION`](VERSION), which every component gets, and merge
+that. Then run the **Release** workflow; it tags `v<version>`.
 
 ### TV builds
 

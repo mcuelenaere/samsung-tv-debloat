@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "tv-dropbear",
-  "version": "0.1.0",
+  "version": "@VERSION@",
   "kind": "native",
   "directories": [
     {"path": "/opt/tv-sshd/bin", "mode": "0755", "smack": "System::Shared"}

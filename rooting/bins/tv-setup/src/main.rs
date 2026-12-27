@@ -21,12 +21,14 @@ usage: tv-setup [options] <tv>
                        a TV whose setup did not keep its own copy
   --route <route>      auto, fdet or archive (default auto)
   --archive-payload-dir <d>         modern .NET 6 archive payload directory
-  --archive-legacy-payload-dir <d>  optional .NET Core 3.1 archive payload directory
+                                    (default: archive/modern in the bundle)
+  --archive-legacy-payload-dir <d>  .NET Core 3.1 archive payload directory
+                                    (default: archive/legacy in the bundle)
   --timeout <seconds>  overall driver deadline (default 180)
   --verbose            log SDB frame headers to stderr
 
 The host never opens SSH and never keeps a root process alive. The archive route
-also needs OpenSSL on the host and the TvArchiveRoot.dll payload build.";
+also needs OpenSSL on the host.";
 
 fn main() -> ExitCode {
     match run() {
@@ -103,15 +105,8 @@ fn parse() -> Result<Args, String> {
     let mut purge = false;
     let mut original_hook = None;
     let mut route = Route::Auto;
-    let mut archive_payload = std::env::var_os("TV_ARCHIVE_PAYLOAD")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("rooting/payloads/archive/out/modern"));
-    let mut archive_legacy = std::env::var_os("TV_ARCHIVE_LEGACY_PAYLOAD")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let path = PathBuf::from("rooting/payloads/archive/out/legacy");
-            path.is_dir().then_some(path)
-        });
+    let mut archive_payload = std::env::var_os("TV_ARCHIVE_PAYLOAD").map(PathBuf::from);
+    let mut archive_legacy = std::env::var_os("TV_ARCHIVE_LEGACY_PAYLOAD").map(PathBuf::from);
     let mut timeout = Duration::from_secs(180);
     let mut options = Options::default();
     while let Some(arg) = args.next() {
@@ -135,8 +130,9 @@ fn parse() -> Result<Args, String> {
                     .ok_or_else(|| format!("--route must be auto, fdet or archive, not {value}"))?;
             }
             "--archive-payload-dir" => {
-                archive_payload =
-                    PathBuf::from(args.next().ok_or("--archive-payload-dir needs a value")?);
+                archive_payload = Some(PathBuf::from(
+                    args.next().ok_or("--archive-payload-dir needs a value")?,
+                ));
             }
             "--archive-legacy-payload-dir" => {
                 archive_legacy = Some(PathBuf::from(
@@ -170,14 +166,14 @@ fn parse() -> Result<Args, String> {
     }
     Ok(Args {
         target: target.ok_or("missing <tv>")?,
+        archive_payload: archive_payload.unwrap_or_else(|| bundle.join("archive/modern")),
+        archive_legacy: archive_legacy.or_else(|| Some(bundle.join("archive/legacy"))),
         bundle,
         key,
         uninstall,
         purge,
         original_hook,
         route,
-        archive_payload,
-        archive_legacy,
         timeout,
         options,
     })
