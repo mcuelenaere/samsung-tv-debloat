@@ -16,6 +16,7 @@ fn tweaks() -> std::io::Result<Vec<Box<dyn tv_tweak::Tweak>>> {
         Box::new(tweak_youtube::Youtube::start()?),
         Box::new(Patched::start(&tweak_vtmgo::APP)?),
         Box::new(Patched::start(&tweak_vrtmax::APP)?),
+        Box::new(Patched::start(&tweak_play::APP)?),
         Box::new(tweak_custom_home::CustomHome::start()),
     ])
 }

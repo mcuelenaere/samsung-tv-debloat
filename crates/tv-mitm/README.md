@@ -18,7 +18,7 @@ web page. Such an app is only a shell around a page on the web. A `WebApp`
    anyway, because the redirect is for the whole TV: a page in the browser can
    also want that host.
 3. **Listener** on port 443 of a loopback address of the app's own (VTM GO
-   `127.0.0.2`, VRT MAX `127.0.0.3`, YouTube `127.0.0.4`). It relays to the
+   `127.0.0.2`, VRT MAX `127.0.0.3`, YouTube `127.0.0.4`, Play `127.0.0.5`). It relays to the
    real site, with the real certificate checked. It asks the name servers of
    `/etc/resolv.conf` for the address itself (`dns.rs`), because `/etc/hosts`
    now points here. Only the page changes; it is never cached.
