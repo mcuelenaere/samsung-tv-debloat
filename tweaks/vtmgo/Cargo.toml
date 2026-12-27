@@ -1,0 +1,15 @@
+[package]
+name = "tweak-vtmgo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# The tests cover what links nothing from the TV.
+doctest = false
+
+[dependencies]
+serde_json.workspace = true
+tv-mitm.workspace = true
+tv-tizen.workspace = true
+tv-tweak.workspace = true

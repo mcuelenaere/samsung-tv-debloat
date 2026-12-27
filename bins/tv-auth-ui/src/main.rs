@@ -1666,7 +1666,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
         Some((_, rows)) => rows.push(row),
         None => sections.push((name, vec![row])),
     };
-    for tweak in tweaks {
+    for tweak in tweaks.iter().filter(|tweak| tweak["hidden"] != true) {
         let text = |key: &str| tweak[key].as_str().unwrap_or_default();
         let (id, section, title) = (text("id"), text("section"), text("title"));
         add(

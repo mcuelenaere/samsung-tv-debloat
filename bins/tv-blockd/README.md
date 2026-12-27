@@ -13,6 +13,10 @@ Every 60 s, and right after each configuration change, it reconciles:
   by path (a `/proc/self/fd` source does not work across namespaces). New
   namespaces are picked up on the next pass. Essential hosts (connectivity
   check, clock, developer certificate) are never blocked.
+- **redirects**: names tv-patchd answers itself, from
+  `/run/tv-suite/hosts.redirect` (`address name` lines, loopback addresses
+  only), go into the same file, also while `hosts` is off. tv-blockd stays the
+  only writer of `/etc/hosts`; it looks at that file every 2 s.
 - **update lock** (`otn_lock`, on by default): Samsung's whole update stack
   off, because the menu value alone does not stop it: the SWU daemons still
   choose a background strategy at 0, and the app/package updater, the
@@ -185,7 +189,7 @@ Every 60 s, and right after each configuration change, it reconciles:
 
 Turning an option off undoes exactly what tv-blockd did for it, without a
 reboot:
-- **hosts**: unmounted everywhere;
+- **hosts**: unmounted everywhere (unless tv-patchd needs a redirect);
 - **update lock**: puts back the vconf values it found, unmasks the update
   units and starts the ones it stopped;
 - **service options**: deletes the brake file it created, unmasks the units,

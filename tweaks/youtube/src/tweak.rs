@@ -176,6 +176,7 @@ impl Tweak for Youtube {
                 "Newest release from npm (this build pins {PINNED_VERSION})"
             )),
             tile: None,
+            hidden: false,
             details: json!({
                 "ready": self.ready,
                 "row": self.row,

@@ -15,7 +15,8 @@ const MITM_HOSTS: &[&str] = &["www.youtube.com", "youtube.com"];
 const SITE: Site = Site {
     script_path: "/tv-suite/tizentube.js",
     is_page: is_tv_page,
-    csp: CSP,
+    first: false,
+    csp: Some(CSP),
 };
 
 /// Cobalt closes a page without a CSP header, so YouTube's is replaced by
@@ -116,8 +117,8 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> io::Result<()> {
             &SITE,
             &host,
             &server,
-            &shared.client,
             stream,
+            || proxy::secure(&shared.client, connect(&host, 443)?, &host),
             &script,
             || {
                 shared.pages.fetch_add(1, Ordering::Relaxed);

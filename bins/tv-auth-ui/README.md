@@ -141,7 +141,8 @@ running, what the Home key opens), any daemon error, then sections:
   each subtitle starts with "Permanent" and says whether the app is
   disabled, running normally, or not on this TV;
 - what tv-patchd's `status` lists, under the headings it gives: **YouTube** has
-  **TizenTube** and **Update TizenTube**;
+  **TizenTube** and **Update TizenTube**, **VTM GO** (only where the app is
+  installed) has **Skip ads**;
 - **Home**: **Custom Home** (`custom_home`, tv-patchd; the Home key opens the
   dock below, or Samsung's Home again) and **Don't preload Samsung Home**
   (`home_preload`, tv-blockd; shown even when tv-patchd does not answer);

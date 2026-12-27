@@ -13,13 +13,17 @@ mod daemon;
 fn tweaks() -> std::io::Result<Vec<Box<dyn tv_tweak::Tweak>>> {
     Ok(vec![
         Box::new(tweak_youtube::Youtube::start()?),
+        Box::new(tweak_vtmgo::VtmGo::start()?),
         Box::new(tweak_custom_home::CustomHome::start()),
     ])
 }
 
 fn main() {
     #[cfg(target_os = "linux")]
-    daemon::main(tweaks);
+    {
+        tv_mitm::trust::run_if_child();
+        daemon::main(tweaks);
+    }
     #[cfg(not(target_os = "linux"))]
     eprintln!("tv-patchd runs on the TV (Linux) only");
 }

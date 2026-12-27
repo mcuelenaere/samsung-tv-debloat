@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 
 pub struct HostGroup {
     pub id: &'static str,
@@ -320,9 +321,19 @@ pub fn parse_list(text: &str) -> Vec<String> {
 /// First line of every hosts file `tv-blockd` mounts.
 pub const HOSTS_MARKER: &str = "# managed by tv-blockd";
 
-/// The mounted `/etc/hosts`: the marker, the TV's original entries, then a
-/// v4 and v6 sinkhole line per blocked host.
-pub fn hosts_file(original: &str, blocked: &[String]) -> String {
+/// Names tv-patchd answers itself: `address name` lines, loopback only.
+pub fn redirects(text: &str) -> Vec<(Ipv4Addr, String)> {
+    text.lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(address, host)| Some((address.parse::<Ipv4Addr>().ok()?, host)))
+        .filter(|(address, host)| address.is_loopback() && is_hostname(host))
+        .map(|(address, host)| (address, host.to_owned()))
+        .collect()
+}
+
+/// The mounted `/etc/hosts`: the marker, the TV's original entries, the
+/// redirects, then a v4 and v6 sinkhole line per blocked host.
+pub fn hosts_file(original: &str, redirects: &[(Ipv4Addr, String)], blocked: &[String]) -> String {
     let mut out = String::with_capacity(original.len() + blocked.len() * 48);
     out.push_str(HOSTS_MARKER);
     out.push('\n');
@@ -330,7 +341,14 @@ pub fn hosts_file(original: &str, blocked: &[String]) -> String {
         out.push_str(line);
         out.push('\n');
     }
+    for (address, host) in redirects {
+        out.push_str(&format!("{address} {host}\n"));
+    }
     for host in blocked {
+        // The TV returns every match, not the first.
+        if redirects.iter().any(|(_, redirected)| redirected == host) {
+            continue;
+        }
         out.push_str("0.0.0.0 ");
         out.push_str(host);
         out.push_str("\n:: ");
@@ -451,11 +469,23 @@ mod tests {
     #[test]
     fn hosts_file_keeps_the_original_and_marks_itself() {
         let original = "127.0.0.1 localhost\n::1 localhost\n";
-        let file = hosts_file(original, &["a.example.com".into()]);
+        let file = hosts_file(original, &[], &["a.example.com".into()]);
         assert!(file.starts_with(HOSTS_MARKER));
         assert!(file.contains("127.0.0.1 localhost\n::1 localhost\n"));
         assert!(file.ends_with("0.0.0.0 a.example.com\n:: a.example.com\n"));
         // Rebuilding from a file we generated does not stack markers.
-        assert_eq!(hosts_file(&file, &[]).matches(HOSTS_MARKER).count(), 1);
+        assert_eq!(hosts_file(&file, &[], &[]).matches(HOSTS_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn redirects_are_loopback_only_and_win_over_blocking() {
+        let redirects = redirects(
+            "127.0.0.2 go.example.com\n10.0.0.1 a.example.com\n127.0.0.2 not a host\nx\n",
+        );
+        assert_eq!(redirects.len(), 1);
+        assert_eq!(
+            hosts_file("", &redirects, &["go.example.com".into()]),
+            format!("{HOSTS_MARKER}\n127.0.0.2 go.example.com\n")
+        );
     }
 }

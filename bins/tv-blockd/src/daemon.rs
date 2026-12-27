@@ -21,6 +21,9 @@ const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
 const CHANGES: &str = "/opt/tv-suite/var/changes.json";
 const RUN_DIR: &str = "/run/tv-suite";
 const HOSTS_FILE: &str = "/run/tv-suite/hosts";
+/// Names tv-patchd answers itself; it writes this file, and systemd removes it
+/// when tv-patchd stops.
+const HOSTS_REDIRECT: &str = "/run/tv-suite/hosts.redirect";
 const HOSTS_ORIGINAL: &str = "/run/tv-suite/hosts.original";
 const SOCKET: &str = "/run/tv-suite/blockd.sock";
 const LOG: &str = "/run/tv-suite/blockd.log";
@@ -439,6 +442,8 @@ struct Daemon {
     report: Report,
     changes: Changes,
     written_hosts: Option<String>,
+    /// [`HOSTS_REDIRECT`] as last applied.
+    redirects: String,
     /// Service options whose units this process has masked (and whose apps
     /// it has closed).
     masked: std::collections::BTreeSet<&'static str>,
@@ -527,6 +532,7 @@ fn run() -> io::Result<()> {
         report: Report::default(),
         changes: load_changes(),
         written_hosts: None,
+        redirects: String::new(),
         masked: Default::default(),
         restored: Default::default(),
         list_fetched: BTreeMap::new(),
@@ -569,7 +575,7 @@ fn run() -> io::Result<()> {
                 }
             }
         }
-        if Instant::now() >= next {
+        if Instant::now() >= next || read_redirects() != daemon.redirects {
             daemon.reconcile();
             next = Instant::now() + TICK;
         }
@@ -771,7 +777,9 @@ impl Daemon {
     fn reconcile_hosts(&mut self, remote: &[String], report: &mut Report) {
         let namespaces = mount_namespaces();
         report.namespaces = namespaces.len();
-        if !self.config.hosts {
+        self.redirects = read_redirects();
+        let redirects = policy::redirects(&self.redirects);
+        if !self.config.hosts && redirects.is_empty() {
             if self.written_hosts.take().is_some() || any_marked(&namespaces) {
                 for pid in namespaces.values() {
                     if let Err(error) = unmount_hosts_in(*pid) {
@@ -782,9 +790,13 @@ impl Daemon {
             }
             return;
         }
-        let blocked = self.config.blocked_hosts(remote.iter().map(String::as_str));
+        let blocked = if self.config.hosts {
+            self.config.blocked_hosts(remote.iter().map(String::as_str))
+        } else {
+            Vec::new()
+        };
         report.blocked_hosts = blocked.len();
-        let content = policy::hosts_file(&original_hosts(), &blocked);
+        let content = policy::hosts_file(&original_hosts(), &redirects, &blocked);
         if self.written_hosts.as_deref() != Some(content.as_str()) {
             // Rewrite in place: existing bind mounts follow the same inode.
             let written = fs::OpenOptions::new()
@@ -819,7 +831,7 @@ impl Daemon {
                 }
             }
         }
-        report.hosts_applied = report.namespaces_failed == 0;
+        report.hosts_applied = self.config.hosts && report.namespaces_failed == 0;
     }
 
     // --- update lock, telemetry -----------------------------------
@@ -1864,6 +1876,10 @@ fn pkgcmd(flag: &str, app: &str) -> io::Result<()> {
     let _ = child.kill();
     let _ = child.wait();
     Err(io::Error::other(format!("pkgcmd {flag} {app}: timed out")))
+}
+
+fn read_redirects() -> String {
+    fs::read_to_string(HOSTS_REDIRECT).unwrap_or_default()
 }
 
 /// The TV's own `/etc/hosts`, saved before the first mount.

@@ -81,6 +81,7 @@ impl Tweak for CustomHome {
                 .into(),
             update: None,
             tile: Some((opens.into(), "Home key")),
+            hidden: false,
             details: json!({"home": self.home}),
         }
     }
@@ -111,13 +112,7 @@ fn reconcile_home(on: bool, errors: &mut Vec<String>) -> String {
         }
     };
     let result = if on && current != DOCK_APP {
-        let installed = tv_tizen::pkgdb::query_text(
-            tv_tizen::pkgdb::PKGMGR_PARSER_DB,
-            "SELECT app_id FROM package_app_info WHERE app_id = ?1",
-            &[DOCK_APP],
-        )
-        .is_ok_and(|rows| !rows.is_empty());
-        if !installed {
+        if !tv_tizen::pkgdb::installed(DOCK_APP) {
             errors.push(format!("{DOCK_APP} is not installed"));
             return current;
         }

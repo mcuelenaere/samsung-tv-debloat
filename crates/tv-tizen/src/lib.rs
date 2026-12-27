@@ -7,6 +7,8 @@ pub mod app;
 pub mod crypto;
 pub mod http;
 #[cfg(target_os = "linux")]
+pub mod nss;
+#[cfg(target_os = "linux")]
 pub mod peer;
 pub mod pkgdb;
 pub mod svg;

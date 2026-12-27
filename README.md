@@ -6,7 +6,8 @@ computer in one command and installs a small suite of on-TV services:
 - **tv-blockd** turns off Samsung's ads, tracking, telemetry and firmware
   updates ([details](bins/tv-blockd/README.md)).
 - **tv-patchd** runs TizenTube (ad blocking, SponsorBlock, ...) inside the stock
-  YouTube app ([details](tweaks/youtube/README.md)).
+  YouTube app and skips ads in the VTM GO app
+  ([details](bins/tv-patchd/README.md)).
 - **TV suite**, an app on the TV that manages installed packages, per-app
   admin grants and SSH keys ([details](bins/tv-auth-ui/README.md)).
 - **SSH** on port 22 (Dropbear), with key-only login.
@@ -192,6 +193,7 @@ bins/
   tv-patchd/        runs the tweaks
 tweaks/
   youtube/          TizenTube in Samsung's YouTube
+  vtmgo/            ad skipping in VTM GO
   custom-home/      the Home key opens the suite's dock
 crates/
   tv-proto/         tv-authd wire protocol and clients

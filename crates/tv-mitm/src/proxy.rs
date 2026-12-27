@@ -1,10 +1,12 @@
+use crate::dns;
 use crate::http::{self, Script, Site};
+use std::fs;
 use std::io;
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tv_tizen::tls;
 use tv_tweak::log;
 
@@ -13,6 +15,8 @@ const MAX_CONNECTIONS: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a connection may be silent.
 pub const IDLE: Duration = Duration::from_secs(300);
+/// How long a looked-up address is used.
+const ADDRESSES_FOR: Duration = Duration::from_secs(300);
 
 /// TLS towards the real sites, checked against the TV's CA bundle.
 pub fn client() -> io::Result<tls::Context> {
@@ -58,8 +62,12 @@ pub fn serve(
 }
 
 pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
+    connect_any((host, port).to_socket_addrs()?)
+}
+
+fn connect_any(addresses: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
-    for address in (host, port).to_socket_addrs()? {
+    for address in addresses {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = error,
@@ -68,30 +76,66 @@ pub fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// A site whose name points here ([`crate::redirect`]): found by asking the
+/// name servers instead of `/etc/hosts`.
+pub struct Redirected {
+    host: &'static str,
+    addresses: Mutex<Option<(Instant, Vec<Ipv4Addr>)>>,
+}
+
+impl Redirected {
+    pub const fn new(host: &'static str) -> Self {
+        Self {
+            host,
+            addresses: Mutex::new(None),
+        }
+    }
+
+    /// Connects to the real site's port 443.
+    pub fn connect(&self) -> io::Result<TcpStream> {
+        connect_any(self.addresses()?.into_iter().map(|ip| (ip, 443).into()))
+    }
+
+    /// An old answer when the name servers give none.
+    fn addresses(&self) -> io::Result<Vec<Ipv4Addr>> {
+        let mut cached = self.addresses.lock().unwrap();
+        if let Some((at, addresses)) = &*cached {
+            if at.elapsed() < ADDRESSES_FOR {
+                return Ok(addresses.clone());
+            }
+        }
+        let servers = dns::servers(&fs::read_to_string("/etc/resolv.conf")?);
+        match (dns::lookup(&servers, self.host), &*cached) {
+            (Ok(addresses), _) => {
+                *cached = Some((Instant::now(), addresses.clone()));
+                Ok(addresses)
+            }
+            (Err(_), Some((_, addresses))) => Ok(addresses.clone()),
+            (Err(error), None) => Err(error),
+        }
+    }
+}
+
+/// `client`'s TLS to the real `host` over `socket`.
+pub fn secure(client: &tls::Context, socket: TcpStream, host: &str) -> io::Result<tls::Stream> {
+    socket.set_read_timeout(Some(IDLE))?;
+    client.connect(socket, host).map_err(io::Error::other)
+}
+
 /// Our TLS (`server`) towards the app on `stream`, the real `host` behind it
-/// (`client`), and `script` added in between; `on_page` runs for each page
-/// that got it.
+/// (`open`, see [`secure`]), and `script` added in between; `on_page` runs for
+/// each page that got it.
 pub fn relay(
     site: &Site,
     host: &str,
     server: &tls::Context,
-    client: &tls::Context,
     stream: TcpStream,
+    open: impl FnMut() -> io::Result<tls::Stream>,
     script: &Script,
     on_page: impl FnMut(),
 ) -> io::Result<()> {
     let app = server.accept(stream).map_err(io::Error::other)?;
-    let result = http::relay(
-        site,
-        app,
-        || {
-            let socket = connect(host, 443)?;
-            socket.set_read_timeout(Some(IDLE))?;
-            client.connect(socket, host).map_err(io::Error::other)
-        },
-        Some(script),
-        on_page,
-    );
+    let result = http::relay(site, app, open, Some(script), on_page);
     if let Err(error) = &result {
         // An app hanging up mid-response is routine.
         if !matches!(

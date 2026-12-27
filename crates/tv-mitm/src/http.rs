@@ -9,8 +9,10 @@ pub struct Site {
     pub script_path: &'static str,
     /// Whether a request target is a page that gets the script.
     pub is_page: fn(&str) -> bool,
-    /// Replaces the page's Content-Security-Policy.
-    pub csp: &'static str,
+    /// The script runs before the page's own ones, instead of at the end.
+    pub first: bool,
+    /// Replaces the page's Content-Security-Policy; `None` = no policy.
+    pub csp: Option<&'static str>,
 }
 
 pub const MAX_PAGE: usize = 8 << 20;
@@ -249,9 +251,9 @@ fn script_tag(path: &str, version: &str) -> String {
     format!("<script src=\"{path}?v={version}\"></script>")
 }
 
-/// The page without CSP `<meta>` tags and with `tag` before `</body>` (or at
-/// the end without one).
-fn rewrite_page(html: &str, tag: &str) -> String {
+/// The page without CSP `<meta>` tags and with `tag` right after `<head>`
+/// (`first`) or before `</body>`; without those, at the start or the end.
+fn rewrite_page(html: &str, tag: &str, first: bool) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() + tag.len());
     let mut at = 0;
@@ -266,10 +268,13 @@ fn rewrite_page(html: &str, tag: &str) -> String {
         at = end;
     }
     out.push_str(&html[at..]);
-    match out.to_ascii_lowercase().find("</body>") {
-        Some(position) => out.insert_str(position, tag),
-        None => out.push_str(tag),
-    }
+    let lower = out.to_ascii_lowercase();
+    let position = if first {
+        lower.find("<head>").map_or(0, |head| head + "<head>".len())
+    } else {
+        lower.find("</body>").unwrap_or(out.len())
+    };
+    out.insert_str(position, tag);
     out
 }
 
@@ -323,6 +328,9 @@ pub fn relay<C: Read + Write, U: Read + Write>(
         let page = method == "GET" && (site.is_page)(&target) && script.is_some();
         if page {
             request.set("Accept-Encoding", "identity");
+            // A 304 would keep a cached page without the script.
+            request.remove("if-none-match");
+            request.remove("if-modified-since");
         }
         let up = match upstream.as_mut() {
             Some(up) => up,
@@ -357,6 +365,7 @@ pub fn relay<C: Read + Write, U: Read + Write>(
                 let rewritten = rewrite_page(
                     &String::from_utf8_lossy(&body),
                     &script_tag(site.script_path, &script.version),
+                    site.first,
                 );
                 for name in [
                     "content-security-policy",
@@ -364,10 +373,16 @@ pub fn relay<C: Read + Write, U: Read + Write>(
                     "content-length",
                     "content-encoding",
                     "transfer-encoding",
+                    "etag",
+                    "last-modified",
                 ] {
                     response.remove(name);
                 }
-                response.set("Content-Security-Policy", site.csp);
+                if let Some(csp) = site.csp {
+                    response.set("Content-Security-Policy", csp);
+                }
+                // Switching off must not leave a cached page with the script.
+                response.set("Cache-Control", "no-store");
                 response.set("Content-Length", &rewritten.len().to_string());
                 response.write_to(client.get_mut())?;
                 client.get_mut().write_all(rewritten.as_bytes())?;
@@ -395,7 +410,8 @@ mod tests {
     const SITE: Site = Site {
         script_path: "/tv-suite/script.js",
         is_page: |target| target.starts_with("/tv?"),
-        csp: "script-src *",
+        first: false,
+        csp: Some("script-src *"),
     };
 
     struct Duplex {
@@ -467,7 +483,10 @@ mod tests {
                              <script src=\"/tv-suite/script.js?v=1.0\"></script></body></html>";
         assert!(received.contains(&format!("Content-Length: {}\r\n", expected_page.len())));
         assert!(received.contains(expected_page), "{received}");
-        assert!(received.contains(&format!("Content-Security-Policy: {}\r\n", SITE.csp)));
+        assert!(received.contains(&format!(
+            "Content-Security-Policy: {}\r\n",
+            SITE.csp.unwrap()
+        )));
         assert!(!received.to_lowercase().contains("alt-svc"));
         assert!(!received.contains("script-src 'self'"));
         assert!(
@@ -505,6 +524,47 @@ mod tests {
     }
 
     #[test]
+    fn a_first_script_goes_before_the_pages_own_and_never_on_a_stale_page() {
+        let (client, to_client) = duplex(
+            "GET /tv?a=1 HTTP/1.1\r\nHost: tv.example\r\n\
+             If-None-Match: \"x\"\r\nIf-Modified-Since: Mon\r\n\r\n",
+        );
+        let page = "<!doctype html><html><head><script src=app.js></script></head></html>";
+        let (upstream, to_upstream) = duplex(&format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nETag: \"x\"\r\n\
+             Cache-Control: max-age=14\r\nContent-Length: {}\r\n\r\n{page}",
+            page.len()
+        ));
+        let mut upstream = Some(upstream);
+        let script = Script {
+            version: "1".into(),
+            body: Vec::new(),
+        };
+        relay(
+            &Site {
+                first: true,
+                csp: None,
+                ..SITE
+            },
+            client,
+            || upstream.take().ok_or(io::ErrorKind::NotConnected.into()),
+            Some(&script),
+            || {},
+        )
+        .unwrap();
+        let sent = String::from_utf8(to_upstream.borrow().clone()).unwrap();
+        assert!(!sent.contains("If-"), "{sent}");
+        let received = String::from_utf8(to_client.borrow().clone()).unwrap();
+        assert!(received.ends_with(
+            "<head><script src=\"/tv-suite/script.js?v=1\"></script><script src=app.js>\
+             </script></head></html>"
+        ));
+        assert!(received.contains("Cache-Control: no-store\r\n"));
+        assert!(!received.contains("max-age") && !received.contains("ETag"));
+        assert!(!received.contains("Content-Security-Policy"));
+    }
+
+    #[test]
     fn reads_long_header_lines() {
         let long = "x".repeat(10_000);
         let text = format!("HTTP/1.1 200 OK\r\nContent-Security-Policy: {long}\r\n\r\n");
@@ -520,7 +580,8 @@ mod tests {
     }
 
     #[test]
-    fn page_without_a_body_gets_the_tag_at_the_end() {
-        assert_eq!(rewrite_page("<p>no body", "<s>"), "<p>no body<s>");
+    fn a_page_without_head_or_body_still_gets_the_tag() {
+        assert_eq!(rewrite_page("<p>no body", "<s>", false), "<p>no body<s>");
+        assert_eq!(rewrite_page("<p>no head", "<s>", true), "<s><p>no head");
     }
 }

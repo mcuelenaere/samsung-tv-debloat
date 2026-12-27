@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use switches::Switches;
@@ -52,6 +53,8 @@ pub struct Status {
     pub update: Option<String>,
     /// A tile at the top of the page: value, then what it is.
     pub tile: Option<(String, &'static str)>,
+    /// Not shown: the app it changes is not on this TV.
+    pub hidden: bool,
     /// For `tv-patchd status` only.
     pub details: Value,
 }
@@ -67,7 +70,8 @@ pub fn log(message: &str) {
         .mode(0o600)
         .open(path)
     {
-        let _ = writeln!(file, "{} {message}", unix_now());
+        // One write, so that threads cannot mix their lines.
+        let _ = file.write_all(format!("{} {message}\n", unix_now()).as_bytes());
     }
 }
 
@@ -76,6 +80,15 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Runs `command`; its stderr when it fails.
+pub fn run(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
 }
 
 pub fn save_json(path: &str, value: &impl Serialize) -> io::Result<()> {
