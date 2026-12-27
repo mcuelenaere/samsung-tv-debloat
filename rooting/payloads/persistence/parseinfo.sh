@@ -11,7 +11,9 @@
 #      /proc/target_version) so nothing downstream notices the swap.
 #   2. If the root-only stop file exists, logs that optional services are
 #      disabled and exits without touching systemd.
-#   3. Copies every *.service file from the root-only /opt/tv-units directory
+#   3. Mounts the suite's program directories read-only under /run/opt (see
+#      mounts below). `tv setup` runs only this step, as `parseinfo.sh mounts`.
+#   4. Copies every *.service file from the root-only /opt/tv-units directory
 #      into the runtime systemd unit path (/run/systemd/system) and starts each
 #      one independently. systemd resolves newly written units on demand over
 #      D-Bus (StartUnit/LoadUnit), so NO full daemon-reload is needed.
@@ -29,7 +31,31 @@
 # privileged extension point: a unit placed there runs as root at boot.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# UEP refuses unsigned ELFs below /opt, not below /run. One mount per directory
+# serves everything that runs from there: units, the TV suite app, `tv package`.
+#
+# Tizen 9 also needs the mount to be read-only, and `mount --bind` followed by
+# a read-only remount is not enough: a process with a mount namespace of its
+# own (each app, and the ones Samsung keeps ready for the next launch) gets the
+# writable first state and never the remount. So the read-only mount is made
+# where nothing follows it, and bound to its real place from there.
+function mounts() {
+    return system("umask 022; stage=/run/tv-mounts; rc=0; " \
+        "mkdir -p $stage && mount --bind $stage $stage && mount --make-private $stage && " \
+        "mkdir -p $stage/dir || exit 1; " \
+        "for dir in tv-suite/bin tv-auth; do " \
+        "  [ -d /opt/$dir ] || continue; " \
+        "  grep -q \" /run/opt/$dir ro[, ]\" /proc/self/mountinfo && continue; " \
+        "  mkdir -p /run/opt/$dir && mount --bind /opt/$dir $stage/dir && " \
+        "    mount -o remount,bind,ro $stage/dir && mount --bind $stage/dir /run/opt/$dir || rc=1; " \
+        "  umount $stage/dir 2>/dev/null; " \
+        "done; " \
+        "umount -l $stage; rmdir $stage/dir $stage; exit $rc")
+}
+
 BEGIN {
+    if (ARGV[1] == "mounts") exit mounts()
+
     LOG = "/run/at-hub-boot.log"
     UNIT_DIR = "/opt/tv-units"
     STOP = "/opt/tv-units/disabled"
@@ -63,7 +89,14 @@ BEGIN {
         exit 0
     }
 
-    # ── (3) STAGE AND START ALL ROOT-OWNED EXTRA UNITS ───────────────────────
+    # ── (3) MAKE THE SUITE'S PROGRAMS RUNNABLE ───────────────────────────────
+    # Before the units, which start slowly on a busy boot: Samsung's Home can
+    # already launch the TV suite app by then.
+    rc = mounts()
+    printf "%s parseinfo: mounts rc=%d\n", ts, rc >> LOG
+    close(LOG)
+
+    # ── (4) STAGE AND START ALL ROOT-OWNED EXTRA UNITS ───────────────────────
     cmd = "rc=0; " \
           "for unit in " UNIT_DIR "/*.service; do " \
           "  [ -f \"$unit\" ] && [ ! -L \"$unit\" ] || continue; " \

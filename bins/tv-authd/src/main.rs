@@ -135,12 +135,10 @@ fn run(args: Args) -> io::Result<()> {
 
     prepare_socket_directory(&args.socket)?;
     if let Some(alias) = &args.server.ui_alias {
-        // The native UI is a normal package under `/opt`, which UEP refuses
-        // to map. Stage it through `/run` before any prompt can launch it.
+        // Finishes an interrupted install and migrates the older layout.
         if let Some(pkgid) = args.server.ui_package() {
             match ui_alias::ensure(alias, pkgid) {
                 Ok(outcome) => logger.log(&format!("ui_alias={outcome}"))?,
-                // A missing .NET UI or a not-yet-migrated package is normal.
                 Err(error) => logger.log(&format!("ui_alias_failed={error}"))?,
             }
         }
@@ -244,8 +242,6 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut socket_gid = 100_u32;
     let mut ui_package = "org.tvauth.ui".to_owned();
     let mut ui_uid = 5001_u32;
-    let mut ui_exec = ui_alias::DEFAULT_EXEC_NAME.to_owned();
-    let mut ui_alias_dir = PathBuf::from(ui_alias::DEFAULT_ALIAS_DIR);
     let mut prompt_timeout_ms = 60_000_u64;
     let mut ui_attach_timeout_ms = 10_000_u64;
     let mut prompt_queue_max = 8_usize;
@@ -271,8 +267,6 @@ fn parse_args() -> Result<Option<Args>, String> {
             Long("max-connections") => max_connections = value(&mut parser, "max-connections")?,
             Long("ui-package") => ui_package = value(&mut parser, "ui-package")?,
             Long("ui-uid") => ui_uid = value(&mut parser, "ui-uid")?,
-            Long("ui-exec") => ui_exec = value(&mut parser, "ui-exec")?,
-            Long("ui-alias-dir") => ui_alias_dir = path(&mut parser)?,
             Long("prompt-timeout-ms") => {
                 prompt_timeout_ms = value(&mut parser, "prompt-timeout-ms")?
             }
@@ -306,8 +300,6 @@ fn parse_args() -> Result<Option<Args>, String> {
                      --max-connections COUNT      concurrent clients (default 16)\n\
                      --ui-package PKGID           approval UI package (default org.tvauth.ui)\n\
                      --ui-uid UID                 approval UI uid (default 5001)\n\
-                     --ui-exec NAME               native UI exec (default tv-auth-ui)\n\
-                     --ui-alias-dir PATH          UEP-exempt UI mount (default /run/tv-auth/ui-bin)\n\
                      --prompt-timeout-ms MS       decision timeout (default 60000)\n\
                      --ui-attach-timeout-ms MS    wait for tv-auth-popupd (default 10000)\n\
                      --prompt-queue-max COUNT     waiting requests (default 8)\n\
@@ -332,14 +324,6 @@ fn parse_args() -> Result<Option<Args>, String> {
 
     if !identity::is_valid_package_id(&ui_package) {
         return Err("--ui-package must be a valid package id".into());
-    }
-    if ui_exec.is_empty()
-        || ui_exec.contains('/')
-        || ui_exec.contains('\0')
-        || ui_exec == "."
-        || ui_exec == ".."
-    {
-        return Err("--ui-exec must be a plain file name".into());
     }
     if max_connections == 0
         || prompt_timeout_ms == 0
@@ -399,7 +383,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         ui_uid,
         approval_wait_timeout: approval.approval_wait_timeout(),
         packages: packages.clone(),
-        ui_alias: Some(UiAliasConfig::new(ui_exec, ui_alias_dir)),
+        ui_alias: Some(UiAliasConfig::default()),
     };
 
     Ok(Some(Args {

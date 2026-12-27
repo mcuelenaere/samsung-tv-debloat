@@ -16,12 +16,10 @@ or `dlopen` an ELF whose `d_path()` starts with `/opt`, `/tmp`, `/var`, or
 there even when the TPK is validly signed.
 
 The verifier takes the "UEP disabled" branch when the opened file resolves
-through a mount outside those roots. `tv-authd` therefore:
-
-1. bind-mounts the installed UI executable read-only at
-   `/run/tv-auth/ui-bin/tv-auth-ui` in PID 1's mount namespace;
-2. keeps the real bytes at `bin/tv-auth-ui.real` and replaces
-   `bin/tv-auth-ui` with a symlink to the `/run` path.
+through a mount outside those roots. The boot hook mounts `/opt/tv-auth`
+read-only at `/run/opt/tv-auth`; `tv-authd` therefore moves the installed
+executable to `/opt/tv-auth/tv-auth-ui` and replaces `bin/tv-auth-ui` with a
+symlink to `/run/opt/tv-auth/tv-auth-ui`.
 
 Launchpad opens the packaged path, the VFS follows the symlink into the `/run`
 mount, and `d_path()` reports the `/run` path. The package, SMACK domain, AUL
@@ -352,8 +350,8 @@ Order matters when deploying to a system that still has the managed UI:
    package guard, and restart it;
 2. `/run/tvauth-cli uninstall org.tvauth.ui` (root role);
 3. `/run/tvauth-cli install tpk /tmp/org.tvauth.ui.tpk`;
-4. confirm the daemon log contains `ui_alias=mounted` and the UI launches with
-   `/proc/<pid>/maps` pointing at `/run/tv-auth/ui-bin/tv-auth-ui`.
+4. confirm the daemon log contains `ui_alias=linked` and the UI launches with
+   `/proc/<pid>/maps` pointing at `/run/opt/tv-auth/tv-auth-ui`.
 
 The managed `.NET` implementation was removed from the tree after the native UI
 passed acceptance. It remains in git history at commit `7b39883`; a

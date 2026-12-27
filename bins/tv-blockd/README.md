@@ -279,7 +279,7 @@ its processes, tv-blockd records what they used in `changes.json`
 label `User::Pkg::org.tvauth.ui` (the manager's **Tweaks** tab).
 
 ```sh
-/run/opt/tv-suite/bin/tv-blockd status   # from root, inside the unit's namespace
+/run/opt/tv-suite/bin/tv-blockd status   # from root
 tv-blockd set '{"hosts":true,"otn_lock":true}'
 tv-blockd undo
 ```

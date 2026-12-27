@@ -19,9 +19,7 @@ SmackProcessLabel=User::Pkg::org.tvauth.ui
 Environment=HOME=/home/owner
 Environment=XDG_RUNTIME_DIR=/run
 Environment=WAYLAND_DISPLAY=wayland-0
-# /opt is on the VDFS, where UEP rejects unsigned ELFs: map it through /run,
-# exactly like tv-authd.service.
-BindReadOnlyPaths=/opt/tv-auth:/run/opt/tv-auth
+# The boot hook's read-only mount of /opt/tv-auth, like tv-authd.service.
 ExecStart=/run/opt/tv-auth/tv-auth-popupd
 # EFL logs every window commit at ERR level; the popup keeps its own log in
 # /tmp/tvauth-popupd.log.

@@ -360,6 +360,20 @@ cat /proc/self/zone                 # "50 0"  (level 50, type 0)
 A bind mount outside the four checked prefixes (e.g. `/run/...`) changes the
 check result without touching the gate or the key table; see §8.
 
+Tizen 9 (LS32FM702, seen 2026-12-27) adds a condition: the mount must be
+read-only, and of vdfs, not tmpfs. A writable one still fails, with the mount
+flags in the log:
+
+```text
+[Verification fail] file /run/opt/… is not signed. Sign it.(fsname:vdfs, mnt_flags:8)
+```
+
+`mount --bind` followed by `mount -o remount,bind,ro` on the same path leaves
+exactly that writable mount in every mount namespace that already existed (apps,
+and the processes launchpad keeps ready): the bind propagates to them, the
+remount does not. Remount a bind in a private mount first, then bind that one to
+its final place; it arrives read-only everywhere.
+
 What it **cannot** see without a kernel-memory primitive:
 
 - The **current gate value** (no sysfs/proc/ioctl surface).

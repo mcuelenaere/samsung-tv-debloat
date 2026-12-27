@@ -249,9 +249,8 @@ fn is_enrolled_with(
     })
 }
 
-/// Command that runs in PID 1's mount namespace. `tv-authd.service` uses
-/// `BindReadOnlyPaths=`, so systemd puts the daemon in a private mount
-/// namespace; `pkgmgr-server` (the process that validates signatures during
+/// Command that runs in PID 1's mount namespace, also when the daemon has one of
+/// its own; `pkgmgr-server` (the process that validates signatures during
 /// `pkgcmd -i`) runs in the root namespace with `PrivateMounts=no`. Mounts made
 /// from the daemon's own namespace are therefore invisible to the installer.
 fn root_namespace_command() -> Command {

@@ -15,8 +15,9 @@ export PATH LC_ALL
 
 ROOT=
 RUN=
-# Bootstrap copy of tv-pkg on vdfs (see `privileged`); removed on exit.
-BOOT=/opt/tv-bootstrap
+# Bootstrap copy of tv-pkg; removed on exit. Not /opt/tv-suite/bin/tv-pkg: the
+# tv-pkg package owns that, and refuses to replace a file it did not install.
+BOOT=tv-suite/bin/.tv-pkg-setup
 PLAN=
 UNINSTALL=
 PURGE=
@@ -38,7 +39,7 @@ cleanup() {
     status=$?
     trap - EXIT
     [ "$status" -eq 0 ] || echo "setup-status=failed"
-    rm -rf "$RUN" "$BOOT" || true
+    rm -rf "$RUN" "/opt/$BOOT" || true
     exit "$status"
 }
 trap cleanup EXIT
@@ -52,29 +53,35 @@ fail() {
 # this driver runs under FDET as uid 0 with the label "User", so a TPK install
 # through tv-authd is rejected. Run bundle ELFs as a transient unit of PID 1,
 # which gets System::Privileged. </dev/null: this script itself arrives on stdin.
-# Some firmware (Tizen 9) only executes an unsigned ELF that lives on vdfs and
-# is reached through a read-only mount; a read-only bind of tmpfs ($RUN) is not
-# enough (status=203). So every ELF runs through a private read-only bind of an
-# /opt directory, as the daemon units do (UEP also refuses ELFs in /opt itself):
-# - the bootstrap tv-pkg from $BOOT, a directory no package owns
-#   (/opt/tv-suite/bin/tv-pkg belongs to the tv-pkg package, which refuses to
-#   replace a file it does not own or that changed under it);
-# - tv-authd from /opt/tv-auth, the same bind tv-authd.service uses;
-# - packages' undo commands from /opt/tv-suite/bin.
-# The leading "-" skips a directory a fresh TV does not have yet.
-# systemd-run itself refuses a program that does not exist outside the unit,
-# where these binds are not mounted; so the unit starts a shell that execs it.
+# UEP refuses unsigned ELFs below /opt, so they run from the boot hook's
+# read-only mounts below /run/opt (see `mount_programs`). The unit starts a shell
+# that execs the program: systemd-run itself refuses one it cannot see, and the
+# archive route runs this script in a mount namespace those mounts do not reach.
 privileged() {
     systemd-run --quiet --wait --pipe --collect \
         -p SmackProcessLabel=System::Privileged \
-        -p "BindReadOnlyPaths=$BOOT:/run$BOOT" \
-        -p "BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin" \
-        -p "BindReadOnlyPaths=-/opt/tv-auth:/run/opt/tv-auth" \
         /bin/sh -c 'exec "$0" "$@"' "$@" </dev/null
 }
 
+# Make /opt/tv-suite/bin and /opt/tv-auth runnable now, as the boot hook does at
+# every boot. systemd-run: the mounts belong in PID 1's namespace.
+mount_programs() {
+    mkdir -p /opt/tv-suite/bin /opt/tv-auth
+    chmod 755 /opt/tv-suite/bin
+    chmod 711 /opt/tv-auth
+    chown 0:0 /opt/tv-suite/bin /opt/tv-auth
+    chsmack -a System::Shared /opt/tv-suite/bin /opt/tv-auth 2>/dev/null || true
+    privileged /usr/bin/gawk -f "$ROOT/$hook_path" mounts || fail "cannot mount /run/opt"
+}
+
+bootstrap() {
+    mount_programs
+    cp "$ROOT/tv-pkg" "/opt/$BOOT"
+    chmod 700 "/opt/$BOOT"
+}
+
 tvpkg() {
-    privileged "/run$BOOT/tv-pkg" "$@"
+    privileged "/run/opt/$BOOT" "$@"
 }
 
 sha_file() {
@@ -90,6 +97,7 @@ plan_value() {
 HOOK=/opt/etc/parseinfo.sh
 HOOK_ORIGINAL=/opt/etc/parseinfo.sh.tv-suite-original
 PRISTINE_HOOK_SHA=c6369e7dec69408e176daa252d436acf6f8e265f560504d8bd831c8023c71d61
+PER_UNIT_HOOK_SHA=90c270f33fe31db75fc3bea38db2d9edfd1f0e8d2d380c08cc4b0276dd5c37c6
 TRUST=/opt/tv-auth/trust
 STOCK_FINGERPRINTS=/usr/share/ca-certificates/fingerprint/fingerprint_list.xml
 STOCK_TIZEN_CA=/usr/share/ca-certificates/tizen
@@ -103,8 +111,9 @@ install_hook() {
 }
 
 # Install the suite's hook $1 (SHA-256 $2) over Samsung's original, which is
-# kept for uninstall, or over itself. Any other live hook is refused: when the
-# suite's hook changes, accept the released one's hash here too.
+# kept for uninstall, over itself or over the suite's older hook, from when each
+# unit had a mount of its own. Any other live hook is refused: when the suite's
+# hook changes, accept the released one's hash here too.
 persist_hook() {
     [ -f "$HOOK" ] && [ ! -L "$HOOK" ] || fail "$HOOK is not a regular file"
     case "$(sha_file "$HOOK")" in
@@ -116,7 +125,7 @@ persist_hook() {
                     fail "cannot back up the original hook"
                 echo "hook-backup=saved"
             fi ;;
-        "$2") ;;
+        "$2" | "$PER_UNIT_HOOK_SHA") ;;
         *) fail "unknown live hook $HOOK; refusing to replace it" ;;
     esac
     install_hook "$1" "$2"
@@ -148,10 +157,12 @@ uninstall() {
     fi
     for target in "$STOCK_FINGERPRINTS" "$STOCK_TIZEN_CA"; do
         n=0
-        while [ "$n" -lt 5 ] && nsenter -t 1 -m -- umount "$target" 2>/dev/null; do
+        while [ "$n" -lt 5 ] && privileged umount "$target" 2>/dev/null; do
             n=$((n + 1))
         done
     done
+    privileged umount -l /run/opt/tv-suite/bin /run/opt/tv-auth || true
+    rm -f /opt/tv-auth/tv-auth-ui "/opt/$BOOT"
     if [ -n "$PURGE" ]; then
         rm -rf /opt/tv-suite /opt/tv-sshd /opt/tv-auth
         echo "purge=done"
@@ -279,12 +290,12 @@ EOF
 
 mkdir -p "$RUN"
 chmod 700 "$RUN"
-mkdir -p "$BOOT"
-chmod 700 "$BOOT"
-cp "$ROOT/tv-pkg" "$BOOT/tv-pkg"
-chmod 700 "$BOOT/tv-pkg"
+hook_path=$(sed -n 's/^persistence_hook \([^ ]*\) .*/\1/p' "$PLAN")
+hook_sha=$(sed -n 's/^persistence_hook [^ ]* //p' "$PLAN")
+[ -n "$hook_path" ] && [ -n "$hook_sha" ] || fail "incomplete hook row in the plan"
 
 if [ -n "$UNINSTALL" ]; then
+    bootstrap
     uninstall
     exit 0
 fi
@@ -295,12 +306,10 @@ if [ -e /opt/usr/apps/vetrotvapp ] || [ -e /opt/vetro ]; then
     fail "Vetro is installed; restore the TV from Vetro and uninstall it, then rerun setup"
 fi
 
-mkdir -p /opt/tv-suite/bin /opt/tv-suite/etc /opt/tv-suite/var
-mkdir -p /opt/tv-auth /opt/tv-sshd /opt/tv-units
-chmod 711 /opt/tv-auth
+bootstrap
+mkdir -p /opt/tv-suite/etc /opt/tv-suite/var /opt/tv-sshd /opt/tv-units
 chmod 700 /opt/tv-sshd /opt/tv-units
-chown 0:0 /opt/tv-auth /opt/tv-sshd /opt/tv-units
-chsmack -a System::Shared /opt/tv-auth 2>/dev/null || true
+chown 0:0 /opt/tv-sshd /opt/tv-units
 chsmack -a System::Shared /opt/tv-sshd 2>/dev/null || true
 chsmack -a System::Shared /opt/tv-units 2>/dev/null || true
 
@@ -339,9 +348,6 @@ $(sed -n 's/^package //p' "$PLAN")
 EOF
 
 # Guarded persistence is deliberately last. tv-pkg already installed the units.
-hook_path=$(sed -n 's/^persistence_hook \([^ ]*\) .*/\1/p' "$PLAN")
-hook_sha=$(sed -n 's/^persistence_hook [^ ]* //p' "$PLAN")
-[ -n "$hook_path" ] && [ -n "$hook_sha" ] || fail "incomplete hook row in the plan"
 persist_hook "$ROOT/$hook_path" "$hook_sha"
 
 for unit in tv-authd.service dropbear.service tv-auth-popupd.service tv-blockd.service tv-patchd.service; do
@@ -349,7 +355,8 @@ for unit in tv-authd.service dropbear.service tv-auth-popupd.service tv-blockd.s
 done
 [ -S /run/tv-auth/broker.sock ] || fail "broker socket missing"
 [ -d /opt/usr/apps/org.tvauth.ui ] || fail "UI package is not registered"
-[ -e /run/tv-auth/ui-bin/tv-auth-ui ] || fail "UI alias is not mounted"
+privileged /bin/sh -c '[ -x /opt/usr/apps/org.tvauth.ui/bin/tv-auth-ui ]' ||
+    fail "the UI's executable is not reachable"
 while read -r id _ <&3; do
     [ -n "$id" ] || continue
     tvpkg status "$id" >/dev/null || fail "post-install status failed: $id"

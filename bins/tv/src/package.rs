@@ -1,10 +1,9 @@
 //! `tv package <tv> ...`: run the TV's installed `tv-pkg` as root over SSH.
 //!
 //! `tv-pkg` manages the TV's own files and services, so it only runs there.
-//! The remote script copies the installed binary into a private `/run`
-//! directory first, as the setup driver does, because UEP refuses unsigned
-//! ELFs under `/opt`. For `install`/`verify`, the local `.tvpkg` is streamed
-//! over SSH's stdin into that directory.
+//! It is started from the boot hook's mount below `/run`, because UEP refuses
+//! unsigned ELFs under `/opt`. For `install`/`verify`, the local `.tvpkg` is
+//! streamed over SSH's stdin into a private directory.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -23,8 +22,8 @@ usage: tv package [user@]<tv> <command> [arguments...]
 Runs the TV's installed tv-pkg over SSH, as `ssh root@<tv>` unless a user is
 given. Needs a TV set up with `tv setup` and an SSH key it accepts.";
 
-/// Where the `tv-pkg` component installs the binary on the TV.
-pub const REMOTE_TV_PKG: &str = "/opt/tv-suite/bin/tv-pkg";
+/// The installed binary, through the boot hook's mount of `/opt/tv-suite/bin`.
+pub const REMOTE_TV_PKG: &str = "/run/opt/tv-suite/bin/tv-pkg";
 /// Parent of the private per-run directory on the TV.
 pub const REMOTE_RUN: &str = "/run";
 
@@ -89,12 +88,10 @@ fn remote_script(args: &[String]) -> (String, Option<&str>) {
         ""
     };
     let script = format!(
-        "src={REMOTE_TV_PKG}\n\
-         [ -x \"$src\" ] || {{ echo \"tv-pkg is not installed on this TV; run tv setup first\" >&2; exit 127; }}\n\
+        "[ -x {REMOTE_TV_PKG} ] || {{ echo \"tv-pkg is not available on this TV; run tv setup first\" >&2; exit 127; }}\n\
          dir=$(mktemp -d {REMOTE_RUN}/tv-package.XXXXXX) || exit 1\n\
-         cp \"$src\" \"$dir/tv-pkg\" && chmod 700 \"$dir/tv-pkg\" || {{ rm -rf \"$dir\"; exit 1; }}\n\
          {receive}\
-         \"$dir/tv-pkg\" {}\n\
+         {REMOTE_TV_PKG} {}\n\
          rc=$?\n\
          rm -rf \"$dir\"\n\
          exit $rc\n",
@@ -122,7 +119,8 @@ mod tests {
         assert_eq!(upload, Some("./my pkg.tvpkg"));
         assert!(script.contains("cat > \"$dir/package.tvpkg\""), "{script}");
         assert!(
-            script.contains("\"$dir/tv-pkg\" 'install' \"$dir/package.tvpkg\" '--json'"),
+            script
+                .contains("/run/opt/tv-suite/bin/tv-pkg 'install' \"$dir/package.tvpkg\" '--json'"),
             "{script}"
         );
     }
@@ -134,7 +132,7 @@ mod tests {
         assert_eq!(upload, None);
         assert!(!script.contains("cat >"), "{script}");
         assert!(
-            script.contains("\"$dir/tv-pkg\" 'status' 'it'\\''s'"),
+            script.contains("/run/opt/tv-suite/bin/tv-pkg 'status' 'it'\\''s'"),
             "{script}"
         );
     }

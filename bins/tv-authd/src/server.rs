@@ -140,7 +140,7 @@ pub struct ServerConfig {
     pub approval_wait_timeout: Duration,
     /// Present when package installation is enabled.
     pub packages: Option<PackageConfig>,
-    /// Native UI staging under `/run` (UEP bypass); `None` disables it.
+    /// Links the native UI to a path UEP lets run; `None` disables it.
     pub ui_alias: Option<UiAliasConfig>,
 }
 
@@ -177,7 +177,7 @@ fn is_protected_ui_package(config: &ServerConfig, pkgid: &str) -> bool {
     config.ui_package() == Some(pkgid)
 }
 
-/// Re-stage the native UI after a root install/upgrade. Failures are logged
+/// Link the native UI again after a root install/upgrade. Failures are logged
 /// only: the package is installed and the next daemon start retries.
 fn refresh_ui_alias(broker: &Arc<Broker>, config: &ServerConfig, pkgid: &str) {
     if !is_protected_ui_package(config, pkgid) {
@@ -1312,7 +1312,7 @@ fn handle_install(
             )?;
         }
         Err((detail, log_tail)) => {
-            // The pre-install restore unmounted the old UI; put it back so the
+            // The pre-install restore unlinked the old UI; link it again so the
             // existing package stays launchable after a failed upgrade.
             refresh_ui_alias(broker, config, &install_meta.pkgid);
             log(
