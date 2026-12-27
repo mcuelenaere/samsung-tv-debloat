@@ -3,6 +3,9 @@
 //! [`FILE`]. tv-patchd's unit removes that file however tv-patchd ends, so an
 //! app then reaches the real site again.
 //!
+//! A file and not a request on tv-blockd's socket: systemd can remove it when
+//! tv-patchd was killed, and a restarted tv-blockd finds it again.
+//!
 //! Only the thread that runs the tweaks may change the file.
 
 use std::fs;

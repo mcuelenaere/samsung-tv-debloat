@@ -473,6 +473,11 @@ mod tests {
         assert!(file.starts_with(HOSTS_MARKER));
         assert!(file.contains("127.0.0.1 localhost\n::1 localhost\n"));
         assert!(file.ends_with("0.0.0.0 a.example.com\n:: a.example.com\n"));
+        // Switched off: only the TV's own entries.
+        assert_eq!(
+            hosts_file(original, &[], &[]),
+            format!("{HOSTS_MARKER}\n{original}")
+        );
         // Rebuilding from a file we generated does not stack markers.
         assert_eq!(hosts_file(&file, &[], &[]).matches(HOSTS_MARKER).count(), 1);
     }

@@ -369,11 +369,6 @@ struct Report {
     at: u64,
     blocked_hosts: usize,
     hosts_applied: bool,
-    namespaces: usize,
-    namespaces_mounted: usize,
-    /// Namespaces without `/run/tv-suite/hosts` or `/etc/hosts` to mount on.
-    namespaces_skipped: usize,
-    namespaces_failed: usize,
     otn_autoupdate: Option<i32>,
     preload_by_country: Option<String>,
     /// The update lock (`otn_lock`) beyond the menu value.
@@ -450,8 +445,6 @@ struct Daemon {
     /// Service options restored since they were last switched off.
     restored: std::collections::BTreeSet<&'static str>,
     list_fetched: BTreeMap<String, Instant>,
-    /// Namespaces already reported as failing, so each is logged once.
-    reported_failures: std::collections::BTreeSet<String>,
     /// The System tab's previous reading, for rates.
     sampled: Option<Sample>,
     /// Preloaded app processes seen on screen (or already running when the
@@ -536,7 +529,6 @@ fn run() -> io::Result<()> {
         masked: Default::default(),
         restored: Default::default(),
         list_fetched: BTreeMap::new(),
-        reported_failures: std::collections::BTreeSet::new(),
         sampled: None,
         shown: Default::default(),
         watching: false,
@@ -726,12 +718,9 @@ impl Daemon {
             log(error);
         }
         log(&format!(
-            "reconciled blocked={} namespaces={} mounted={} skipped={} failed={} otn={:?} update_units={} update_vconf={} markers_removed={} telemetry_active={} in {} ms",
+            "reconciled blocked={} hosts_applied={} otn={:?} update_units={} update_vconf={} markers_removed={} telemetry_active={} in {} ms",
             report.blocked_hosts,
-            report.namespaces,
-            report.namespaces_mounted,
-            report.namespaces_skipped,
-            report.namespaces_failed,
+            report.hosts_applied,
             report.otn_autoupdate,
             report.update.units_locked,
             report.update.vconf_locked,
@@ -780,20 +769,15 @@ impl Daemon {
     }
 
     fn reconcile_hosts(&mut self, remote: &[String], report: &mut Report) {
-        let namespaces = mount_namespaces();
-        report.namespaces = namespaces.len();
         self.redirects = read_redirects();
         let redirects = policy::redirects(&self.redirects);
-        if !self.config.hosts && redirects.is_empty() {
-            if self.written_hosts.take().is_some() || any_marked(&namespaces) {
-                for pid in namespaces.values() {
-                    if let Err(error) = unmount_hosts_in(*pid) {
-                        report.namespaces_failed += 1;
-                        report.errors.push(format!("unmount in pid {pid}: {error}"));
-                    }
-                }
+        let wanted = self.config.hosts || !redirects.is_empty();
+        if !wanted {
+            match unmount_hosts() {
+                Ok(true) => log("hosts: unmounted"),
+                Ok(false) => {}
+                Err(error) => report.errors.push(format!("unmount /etc/hosts: {error}")),
             }
-            return;
         }
         let blocked = if self.config.hosts {
             self.config.blocked_hosts(remote.iter().map(String::as_str))
@@ -804,6 +788,8 @@ impl Daemon {
         let content = policy::hosts_file(&original_hosts(), &redirects, &blocked);
         if self.written_hosts.as_deref() != Some(content.as_str()) {
             // Rewrite in place: existing bind mounts follow the same inode.
+            // Also when switched off: a namespace the unmount does not reach
+            // then shows the TV's own entries.
             let written = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -813,30 +799,31 @@ impl Daemon {
                 .and_then(|mut file| file.write_all(content.as_bytes()));
             if let Err(error) = written {
                 report.errors.push(format!("write {HOSTS_FILE}: {error}"));
+                self.written_hosts = None;
                 return;
             }
             let _ = fs::set_permissions(HOSTS_FILE, fs::Permissions::from_mode(0o644));
             self.written_hosts = Some(content);
         }
-        for ((_, namespace), pid) in &namespaces {
-            match mount_hosts_in(*pid) {
-                Ok(Mounted::Now) => report.namespaces_mounted += 1,
-                Ok(Mounted::Already) => {}
-                Ok(Mounted::NoTarget) => report.namespaces_skipped += 1,
-                Err(error) => {
-                    report.namespaces_failed += 1;
-                    if self.reported_failures.insert(namespace.clone()) {
-                        report.errors.push(format!(
-                            "mount in {namespace} (pid {pid} {}): {error}",
-                            fs::read_to_string(format!("/proc/{pid}/comm"))
-                                .unwrap_or_default()
-                                .trim()
-                        ));
-                    }
-                }
-            }
+        if !wanted {
+            return;
         }
-        report.hosts_applied = self.config.hosts && report.namespaces_failed == 0;
+        match mount_hosts() {
+            // Our unit has a mount namespace of its own, so this shows
+            // whether PID 1's mount reaches the others.
+            Ok(_) if !unsafe { hosts_marked() } => report
+                .errors
+                .push("/etc/hosts is mounted for PID 1 but not for other namespaces".into()),
+            Ok(now) => {
+                if now {
+                    log("hosts: mounted");
+                }
+                report.hosts_applied = self.config.hosts;
+            }
+            Err(error) => report
+                .errors
+                .push(format!("mount {HOSTS_FILE} over /etc/hosts: {error}")),
+        }
     }
 
     // --- update lock, telemetry -----------------------------------
@@ -1905,77 +1892,14 @@ fn original_hosts() -> String {
     original
 }
 
-/// One pid per distinct mount namespace, PID 1's first.
-fn mount_namespaces() -> BTreeMap<(bool, String), i32> {
-    let mut namespaces = BTreeMap::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return namespaces;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<i32>().ok())
-        else {
-            continue;
-        };
-        let Ok(namespace) = fs::read_link(entry.path().join("ns/mnt")) else {
-            continue;
-        };
-        namespaces
-            .entry((pid != 1, namespace.to_string_lossy().into_owned()))
-            .or_insert(pid);
-    }
-    // PID 1's namespace sorts first ((false, _) < (true, _)); a namespace
-    // also seen with another pid keeps whichever came first, so drop
-    // duplicates of PID 1's.
-    let first = namespaces
-        .iter()
-        .find(|((other, _), _)| !other)
-        .map(|((_, name), _)| name.clone());
-    if let Some(first) = first {
-        namespaces.retain(|(other, name), _| !*other || *name != first);
-    }
-    namespaces
-}
-
-fn any_marked(namespaces: &BTreeMap<(bool, String), i32>) -> bool {
-    namespaces.values().any(|pid| {
-        fs::read(format!("/proc/{pid}/root/etc/hosts"))
-            .is_ok_and(|bytes| bytes.starts_with(HOSTS_MARKER.as_bytes()))
-    })
-}
-
-enum Mounted {
-    Now,
-    Already,
-    /// The namespace has no `/run/tv-suite/hosts` or no `/etc/hosts`.
-    NoTarget,
-}
-
-/// Bind-mount `/run/tv-suite/hosts` over `/etc/hosts` in `pid`'s mount
-/// namespace unless ours is already there.
-///
-/// A forked child does the `setns`: a multithreaded process cannot change
-/// its mount namespace, and this one must stay in its own. A bind mount's
-/// source has to belong to the caller's current namespace, so the source is
-/// looked up by path inside the target (`/run` is the same tmpfs nearly
-/// everywhere); namespaces without it are skipped.
-fn mount_hosts_in(pid: i32) -> io::Result<Mounted> {
-    let namespace = CString::new(format!("/proc/{pid}/ns/mnt")).unwrap();
+/// Bind-mount `/run/tv-suite/hosts` over `/etc/hosts` in PID 1's mount
+/// namespace, from where it propagates to the others; whether it was not
+/// there yet.
+fn mount_hosts() -> io::Result<bool> {
     let source = CString::new(HOSTS_FILE).unwrap();
-    let marker = HOSTS_MARKER.as_bytes();
-    let code = in_child(|| unsafe {
-        if !enter(&namespace) {
-            return 10;
-        }
-        if hosts_marked(marker) {
+    in_pid1_namespace(|| unsafe {
+        if hosts_marked() {
             return 0;
-        }
-        if libc::access(source.as_ptr(), libc::R_OK) != 0
-            || libc::access(c"/etc/hosts".as_ptr(), libc::F_OK) != 0
-        {
-            return 2;
         }
         if libc::mount(
             source.as_ptr(),
@@ -1985,70 +1909,72 @@ fn mount_hosts_in(pid: i32) -> io::Result<Mounted> {
             std::ptr::null(),
         ) != 0
         {
-            // Exit code 20 + errno (the errnos mount returns are small).
-            return 20 + (*libc::__errno_location()).clamp(0, 200);
+            return failed();
         }
         1
-    })?;
-    match code {
-        0 => Ok(Mounted::Already),
-        1 => Ok(Mounted::Now),
-        2 => Ok(Mounted::NoTarget),
-        10 => Err(io::Error::other("setns failed")),
+    })
+}
+
+/// Undo [`mount_hosts`]; whether there was something to undo.
+fn unmount_hosts() -> io::Result<bool> {
+    in_pid1_namespace(|| unsafe {
+        let mut unmounted = 0;
+        // Copies can be stacked; peel ours off.
+        for _ in 0..4 {
+            if !hosts_marked() {
+                break;
+            }
+            if libc::umount2(c"/etc/hosts".as_ptr(), libc::MNT_DETACH) != 0 {
+                return failed();
+            }
+            unmounted = 1;
+        }
+        unmounted
+    })
+}
+
+/// Run `work` (raw syscalls only) in PID 1's mount namespace. It returns 0,
+/// 1 (it changed something) or [`failed`].
+///
+/// A forked child does the `setns`: a multithreaded process cannot change
+/// its mount namespace, and this one must stay in its own. A bind mount's
+/// source has to belong to the caller's current namespace, so `work` looks
+/// it up by path there (`/run` is the same tmpfs).
+fn in_pid1_namespace(work: impl FnOnce() -> i32) -> io::Result<bool> {
+    let child = match unsafe { libc::fork() } {
+        -1 => return Err(io::Error::last_os_error()),
+        0 => unsafe {
+            let fd = libc::open(c"/proc/1/ns/mnt".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+            libc::_exit(if fd >= 0 && libc::setns(fd, libc::CLONE_NEWNS) == 0 {
+                work()
+            } else {
+                failed()
+            })
+        },
+        child => child,
+    };
+    let mut status = 0;
+    if unsafe { libc::waitpid(child, &mut status, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if !libc::WIFEXITED(status) {
+        return Err(io::Error::other("child was killed"));
+    }
+    match libc::WEXITSTATUS(status) {
+        0 => Ok(false),
+        1 => Ok(true),
         code => Err(io::Error::from_raw_os_error(code - 20)),
     }
 }
 
-fn unmount_hosts_in(pid: i32) -> io::Result<()> {
-    let namespace = CString::new(format!("/proc/{pid}/ns/mnt")).unwrap();
+/// Exit code for the last syscall's error: 20 + errno (these are small).
+unsafe fn failed() -> i32 {
+    20 + (*libc::__errno_location()).clamp(0, 200)
+}
+
+/// Whether this namespace's `/etc/hosts` is ours.
+unsafe fn hosts_marked() -> bool {
     let marker = HOSTS_MARKER.as_bytes();
-    let code = in_child(|| unsafe {
-        if !enter(&namespace) {
-            return 10;
-        }
-        // Propagation can stack copies; peel ours off.
-        for _ in 0..4 {
-            if !hosts_marked(marker) {
-                return 0;
-            }
-            if libc::umount2(c"/etc/hosts".as_ptr(), libc::MNT_DETACH) != 0 {
-                return 12;
-            }
-        }
-        0
-    })?;
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("child exited {code}")))
-    }
-}
-
-/// Run `work` in a forked child (raw syscalls only) and return its exit code.
-fn in_child(work: impl FnOnce() -> i32) -> io::Result<i32> {
-    match unsafe { libc::fork() } {
-        -1 => Err(io::Error::last_os_error()),
-        0 => unsafe { libc::_exit(work()) },
-        child => {
-            let mut status = 0;
-            if unsafe { libc::waitpid(child, &mut status, 0) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(if libc::WIFEXITED(status) {
-                libc::WEXITSTATUS(status)
-            } else {
-                255
-            })
-        }
-    }
-}
-
-unsafe fn enter(namespace: &CString) -> bool {
-    let fd = libc::open(namespace.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
-    fd >= 0 && libc::setns(fd, libc::CLONE_NEWNS) == 0
-}
-
-unsafe fn hosts_marked(marker: &[u8]) -> bool {
     let fd = libc::open(c"/etc/hosts".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
     if fd < 0 {
         return false;

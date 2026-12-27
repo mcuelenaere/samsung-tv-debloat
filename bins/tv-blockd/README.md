@@ -8,10 +8,11 @@ Every 60 s, and right after each configuration change, it reconciles:
 
 - **hosts**: writes `/run/tv-suite/hosts` (the TV's own entries plus
   `0.0.0.0`/`::` lines for every blocked name) and bind-mounts it over
-  `/etc/hosts` in every mount namespace. Mount propagation from PID 1 covers
-  most namespaces; for the rest a forked child `setns`es in and binds the file
-  by path (a `/proc/self/fd` source does not work across namespaces). New
-  namespaces are picked up on the next pass. Essential hosts (connectivity
+  `/etc/hosts` in PID 1's mount namespace. `/` is shared there, so the mount
+  propagates to the namespaces of services and apps, and new ones start with
+  it. A forked child `setns`es in to do it, because the daemon has to stay in
+  its own namespace. That one shows whether propagation works: if the mount
+  does not arrive there, `status` has an error. Essential hosts (connectivity
   check, clock, developer certificate) are never blocked.
 - **redirects**: names tv-patchd answers itself, from
   `/run/tv-suite/hosts.redirect` (`address name` lines, loopback addresses
@@ -190,7 +191,9 @@ Every 60 s, and right after each configuration change, it reconciles:
 
 Turning an option off undoes exactly what tv-blockd did for it, without a
 reboot:
-- **hosts**: unmounted everywhere (unless tv-patchd needs a redirect);
+- **hosts**: unmounted (unless tv-patchd needs a redirect), and
+  `/run/tv-suite/hosts` goes back to the TV's own entries, for a namespace that
+  still has it mounted (an older tv-blockd mounted it in each one separately);
 - **update lock**: puts back the vconf values it found, unmasks the update
   units and starts the ones it stopped;
 - **service options**: deletes the brake file it created, unmasks the units,
