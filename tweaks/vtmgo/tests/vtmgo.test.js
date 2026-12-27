@@ -4,14 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-let tick;
 let now = 0;
 const window = {};
-const context = vm.createContext({
-  window,
-  setInterval: (work) => (tick = work),
-  Date: { now: () => now },
-});
+const context = vm.createContext({ window, Date: { now: () => now } });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/vtmgo.js'), 'utf8'), context);
 const parse = (value) => vm.runInContext(`JSON.parse(${JSON.stringify(JSON.stringify(value))})`, context);
 
@@ -21,12 +16,19 @@ assert.deepStrictEqual(Object.keys(ads), ['serverSide']);
 assert.strictEqual(parse(null), null);
 assert.strictEqual(parse({ video: 1 }).video, 1);
 
-tick(); // no player yet
-window.__PLAYER__ = { get adBreak() { throw new Error('not loaded'); } };
+window.__PLAYER__ = undefined; // the app must not notice
+const player = new EventTarget();
+const tick = () => player.dispatchEvent(new Event('timeschange'));
+Object.defineProperty(player, 'adBreak', {
+  configurable: true,
+  get() { throw new Error('not loaded'); },
+});
+window.__PLAYER__ = player;
+assert.strictEqual(window.__PLAYER__, player);
 tick(); // the getter throws until a video is loaded
 
 let skips = 0;
-const player = (window.__PLAYER__ = { adBreak: null });
+Object.defineProperty(player, 'adBreak', { value: null, writable: true });
 tick();
 assert.strictEqual(skips, 0);
 player.adBreak = { startsAt: 0 }; // no skip offered
@@ -54,6 +56,6 @@ player.isSeeking = false;
 tick();
 assert.strictEqual(skips, 2); // stuck: retried
 player.adBreak = { startsAt: 60, skip: () => skips++ };
-tick();
+player.dispatchEvent(new Event('started'));
 assert.strictEqual(skips, 3); // the next break at once
 console.log('ok');
