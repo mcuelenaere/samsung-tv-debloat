@@ -28,10 +28,9 @@
   // a jump to finish, and remember the break when it is gone.
   var skipped = null;
   var at = 0;
-  setInterval(function () {
+  function skip() {
     try {
-      var player = window.__PLAYER__;
-      var adBreak = player && player.adBreak;
+      var adBreak = player.adBreak;
       if (!adBreak || player.isLive || player.isSeeking) return;
       if (typeof adBreak.skip !== 'function') return;
       var now = Date.now();
@@ -40,5 +39,25 @@
       at = now;
       adBreak.skip();
     } catch (error) {}
-  }, 100);
+  }
+
+  // The app makes one player and puts it here. Right after the player looked
+  // whether it is in a break, it sends `started` (a break before the video)
+  // or, whenever the time changed, `timeschange`. `adbreakstarted` comes
+  // halfway that look, too early to jump.
+  var player;
+  Object.defineProperty(window, '__PLAYER__', {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      return player;
+    },
+    set: function (value) {
+      player = value;
+      try {
+        player.addEventListener('started', skip);
+        player.addEventListener('timeschange', skip);
+      } catch (error) {}
+    },
+  });
 })();
