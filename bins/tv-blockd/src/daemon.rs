@@ -421,10 +421,7 @@ fn load_changes() -> Changes {
         .unwrap_or_default()
         .trim()
         .to_owned();
-    if changes.boot_id != boot_id {
-        changes.stopped.clear();
-        changes.boot_id = boot_id;
-    }
+    changes.start_boot(boot_id);
     if changes.migrate() {
         save_changes(&changes);
     }
