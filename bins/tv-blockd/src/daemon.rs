@@ -15,6 +15,7 @@ use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
 use tv_tizen::peer::{listen, wait_readable};
+use tv_tizen::pkgdb::{self, PKGMGR_PARSER_DB};
 use tv_tweak::{load_json, save_json, unix_now};
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
@@ -284,8 +285,6 @@ const DISABLES: &[Disable] = &[
         ],
     },
 ];
-
-const PKGMGR_DB: &str = "/opt/dbspace/.pkgmgr_parser.db";
 
 /// Mali's load over its last 20 ms DVFS window; one read is mostly 0.
 const GPU_USAGE: &str = "/sys/class/misc/mali0/device/dvfs_usage";
@@ -1648,8 +1647,8 @@ fn systemctl_output(args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// The names apps show (`app_label`, no locale) by app id, read with the
-/// TV's sqlite3; ids that could break the query are left out.
+/// The names apps show (`app_label`, no locale) by app id; ids that could
+/// break the query are left out.
 fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, String> {
     let list: Vec<String> = apps
         .iter()
@@ -1664,18 +1663,13 @@ fn app_labels(apps: &std::collections::BTreeSet<&str>) -> BTreeMap<String, Strin
          WHERE app_locale = 'No Locale' AND app_id IN ({})",
         list.join(",")
     );
-    let Ok(output) = Command::new("/usr/bin/sqlite3")
-        .args(["-readonly", PKGMGR_DB, &query])
-        .output()
-    else {
-        return BTreeMap::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_once('|'))
-        .filter(|(_, label)| !label.trim().is_empty())
-        .map(|(app, label)| (app.to_owned(), label.trim().to_owned()))
-        .collect()
+    pkgdb::query(PKGMGR_PARSER_DB, &query, &[], |text| {
+        (text(0), text(1).trim().to_owned())
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, label)| !label.is_empty())
+    .collect()
 }
 
 /// What the System tab shows of a unit, from `systemctl show`.
@@ -1765,25 +1759,20 @@ fn unit(name: &str) -> Value {
            "unit": {"properties": properties, "file": file, "log": log, "log_path": log_path}})
 }
 
-/// `app_disable` of each of `apps` that pkgmgr knows, read with the TV's
-/// sqlite3 (the ids are compile-time constants).
+/// `app_disable` of each of `apps` that pkgmgr knows (the ids are
+/// compile-time constants).
 fn app_disabled<'a>(apps: impl Iterator<Item = &'a &'a str>) -> BTreeMap<String, bool> {
     let list: Vec<String> = apps.map(|app| format!("'{app}'")).collect();
     let query = format!(
         "SELECT app_id, app_disable FROM package_app_info WHERE app_id IN ({})",
         list.join(",")
     );
-    let Ok(output) = Command::new("/usr/bin/sqlite3")
-        .args(["-readonly", PKGMGR_DB, &query])
-        .output()
-    else {
-        return BTreeMap::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.split_once('|'))
-        .map(|(app, disabled)| (app.to_owned(), disabled == "true"))
-        .collect()
+    pkgdb::query(PKGMGR_PARSER_DB, &query, &[], |text| {
+        (text(0), text(1) == "true")
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .collect()
 }
 
 /// `pkgcmd <flag> -t app -n <app> --global`, given 20 s: the package-level
