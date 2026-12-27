@@ -383,7 +383,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         was: was_enabled.then(wasinstall::WasConfig::new),
         home_db: PathBuf::from("/opt/dbspace/.webappservice.db"),
         icon_root: PathBuf::from("/opt/share/webappservice/apps_icon/all"),
-        vconf: PathBuf::from("/usr/bin/vconf"),
+        vconf: PathBuf::from("/usr/bin/vconftool"),
         installed_roots: tv_authd::DEFAULT_INSTALLED_ROOTS
             .iter()
             .map(PathBuf::from)

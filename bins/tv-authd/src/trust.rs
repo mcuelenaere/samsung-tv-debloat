@@ -390,45 +390,6 @@ fn parse_hex_20(digits: &[u8]) -> Option<[u8; 20]> {
     Some(fingerprint)
 }
 
-/// Source path currently mounted at `target`, if any. Later entries win: the
-/// mount table lists stacked mounts in the order they were applied.
-pub fn mount_source(mounts: &str, target: &Path) -> Option<PathBuf> {
-    let target = target.to_string_lossy();
-    let mut found = None;
-    for line in mounts.lines() {
-        let mut fields = line.split_ascii_whitespace();
-        let source = fields.next()?;
-        let mount_point = fields.next()?;
-        if unescape_mount_field(mount_point) == target {
-            found = Some(PathBuf::from(unescape_mount_field(source)));
-        }
-    }
-    found
-}
-
-fn unescape_mount_field(field: &str) -> String {
-    let mut output = String::with_capacity(field.len());
-    let mut chars = field.chars();
-    while let Some(character) = chars.next() {
-        if character != '\\' {
-            output.push(character);
-            continue;
-        }
-        let digits: String = chars.by_ref().take(3).collect();
-        match digits.as_str() {
-            "040" => output.push(' '),
-            "011" => output.push('\t'),
-            "012" => output.push('\n'),
-            "134" => output.push('\\'),
-            _ => {
-                output.push('\\');
-                output.push_str(&digits);
-            }
-        }
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,31 +525,6 @@ mod tests {
             load_material(&TrustPaths::new(directory.path())),
             Err(TrustError::Missing(_))
         ));
-    }
-
-    #[test]
-    fn finds_active_mounts_and_unescapes_paths() {
-        let mounts = "\
-/dev/root / ext4 rw 0 0
-/dev/sda1 /mnt/with\\040space vfat rw 0 0
-/opt/tv-auth/trust/fingerprint_list.xml /usr/share/ca-certificates/fingerprint/fingerprint_list.xml none ro 0 0
-";
-        assert_eq!(
-            mount_source(mounts, Path::new("/")),
-            Some(PathBuf::from("/dev/root"))
-        );
-        assert_eq!(
-            mount_source(mounts, Path::new("/mnt/with space")),
-            Some(PathBuf::from("/dev/sda1"))
-        );
-        assert_eq!(
-            mount_source(
-                mounts,
-                Path::new("/usr/share/ca-certificates/fingerprint/fingerprint_list.xml")
-            ),
-            Some(PathBuf::from("/opt/tv-auth/trust/fingerprint_list.xml"))
-        );
-        assert_eq!(mount_source(mounts, Path::new("/not/mounted")), None);
     }
 
     #[test]

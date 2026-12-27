@@ -73,7 +73,7 @@ impl PackageConfig {
             was: Some(WasConfig::new()),
             home_db: PathBuf::from("/opt/dbspace/.webappservice.db"),
             icon_root: PathBuf::from("/opt/share/webappservice/apps_icon/all"),
-            vconf: PathBuf::from("/usr/bin/vconf"),
+            vconf: PathBuf::from("/usr/bin/vconftool"),
             installed_roots: DEFAULT_INSTALLED_ROOTS.iter().map(PathBuf::from).collect(),
         }
     }
@@ -1848,6 +1848,10 @@ fn clean_home_registration(packages: &PackageConfig, pkgid: &str, appid: &str) {
         &packages.vconf,
         &[
             OsStr::new("set"),
+            // The key exists already, and vconftool only overwrites with -f.
+            OsStr::new("-f"),
+            OsStr::new("-t"),
+            OsStr::new("int"),
             OsStr::new("memory/was/app_change"),
             OsStr::new("1"),
         ],
@@ -3042,7 +3046,7 @@ mod tests {
         assert!(!icon.exists());
         assert_eq!(
             std::fs::read_to_string(&vconf_log).unwrap(),
-            "set\nmemory/was/app_change\n1\n"
+            "set\n-f\n-t\nint\nmemory/was/app_change\n1\n"
         );
 
         drop(client);
