@@ -15,6 +15,7 @@ default-members = [
     "tweaks/youtube",
     "tweaks/vtmgo",
     "tweaks/vrtmax",
+    "tweaks/play",
     "bins/tv",
     "bins/tv-bundle",
     "bins/tv-authd",
@@ -43,6 +44,7 @@ tv-mitm = { path = "crates/tv-mitm" }
 tweak-youtube = { path = "tweaks/youtube" }
 tweak-vtmgo = { path = "tweaks/vtmgo" }
 tweak-vrtmax = { path = "tweaks/vrtmax" }
+tweak-play = { path = "tweaks/play" }
 tweak-custom-home = { path = "tweaks/custom-home" }
 
 [profile.release]

@@ -9,6 +9,7 @@ business, in a crate of its own:
 | [`tweaks/youtube`](../../tweaks/youtube/README.md) | `tizentube` | TizenTube in Samsung's YouTube |
 | [`tweaks/vtmgo`](../../tweaks/vtmgo/README.md) | `vtmgo` | Skips ads in VTM GO |
 | [`tweaks/vrtmax`](../../tweaks/vrtmax/README.md) | `vrtmax` | Skips what VRT MAX plays before a programme |
+| [`tweaks/play`](../../tweaks/play/README.md) | `play` | Skips ads in Play |
 | [`tweaks/custom-home`](../../tweaks/custom-home/README.md) | `custom_home` | The Home key opens the suite's dock |
 
 ## Adding a tweak
