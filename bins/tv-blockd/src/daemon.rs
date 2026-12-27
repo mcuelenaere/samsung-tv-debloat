@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -15,6 +14,7 @@ use tv_blockd::policy::{self, Config, HOSTS_MARKER, HOST_GROUPS};
 use tv_blockd::record::{Changes, Freed};
 use tv_blockd::sysinfo;
 use tv_blockd::update;
+use tv_tizen::peer::wait_readable;
 
 const CONFIG: &str = "/opt/tv-suite/etc/blockd.json";
 const LIST_CACHE: &str = "/opt/tv-suite/var/lists";
@@ -578,16 +578,6 @@ fn run() -> io::Result<()> {
             next = Instant::now() + TICK;
         }
     }
-}
-
-fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
-    let mut poll = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    unsafe { libc::poll(&mut poll, 1, millis) > 0 }
 }
 
 fn save_json(path: &str, value: &impl Serialize) -> io::Result<()> {

@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufReader};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
+use tv_tizen::peer::wait_readable;
 use tv_tweak::{load_json, log, save_json, Switches, Tweak, STATE};
 
 /// Each tweak's id and whether it is on.
@@ -89,16 +89,6 @@ fn run(tweaks: Tweaks) -> io::Result<()> {
             next = Instant::now() + TICK;
         }
     }
-}
-
-fn wait_readable(listener: &UnixListener, timeout: Duration) -> bool {
-    let mut poll = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    unsafe { libc::poll(&mut poll, 1, millis) > 0 }
 }
 
 fn serve(switches: &mut Switches, stream: UnixStream) -> io::Result<()> {
