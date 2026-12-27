@@ -1,10 +1,10 @@
 {
   "format": 1,
   "id": "org.tvauth.ui",
-  "version": "0.1.0",
+  "version": "@VERSION@",
   "kind": "tpk",
   "package": {
-    "source": "org.tvauth.ui-0.1.0.tpk",
+    "source": "org.tvauth.ui.tpk",
     "pkgid": "org.tvauth.ui"
   }
 }

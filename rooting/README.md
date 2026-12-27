@@ -72,7 +72,8 @@ mount namespace. It verifies `/etc/passwd` and `/usr/share/sdbd/public.pem` are
 unchanged afterwards and removes its staging, including the `on-demand` archive
 and signature. See `payloads/archive/README.md` for the chain and its limits.
 
-`tv setup` accepts the same `--route` option and prints the route it used.
+`tv setup` accepts the same `--route` option and prints the route it used. It
+takes either payload from the setup bundle.
 
 ### `tv root` on a TV without an FDET device
 

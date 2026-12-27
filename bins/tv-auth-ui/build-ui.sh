@@ -9,7 +9,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 OUTPUT="$SCRIPT_DIR/out"
-TPK="$OUTPUT/org.tvauth.ui-0.1.0.tpk"
+TPK="$OUTPUT/org.tvauth.ui.tpk"
 
 # Release builds compile all gnueabi packages together, then reuse the artifacts.
 if [[ "${1:-}" != "--skip-build" ]]; then
@@ -20,7 +20,7 @@ rm -rf "$OUTPUT/pkgroot"
 mkdir -p "$OUTPUT/pkgroot/bin" "$OUTPUT/pkgroot/shared/res"
 install -m 0755 "$ROOT/target/cross-gnueabi/armv7-unknown-linux-gnueabi/release/tv-auth-ui" \
     "$OUTPUT/pkgroot/bin/tv-auth-ui"
-cp "$SCRIPT_DIR/tizen-manifest.xml" "$OUTPUT/pkgroot/tizen-manifest.xml"
+sed "s/@VERSION@/$(cat "$ROOT/VERSION")/" "$SCRIPT_DIR/tizen-manifest.xml" > "$OUTPUT/pkgroot/tizen-manifest.xml"
 cp "$SCRIPT_DIR/icon.png" "$OUTPUT/pkgroot/shared/res/org.tvauth.ui.png"
 file "$OUTPUT/pkgroot/bin/tv-auth-ui"
 

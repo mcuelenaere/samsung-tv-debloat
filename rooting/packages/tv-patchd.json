@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "tv-patchd",
-  "version": "0.1.0",
+  "version": "@VERSION@",
   "kind": "native",
   "directories": [
     {"path": "/opt/tv-suite/var/patchd", "mode": "0700", "smack": "System::Shared"}

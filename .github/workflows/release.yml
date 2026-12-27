@@ -1,14 +1,11 @@
 name: Release
 
-# Manual: the version string is a human decision. Dispatch from the ref you
-# want to ship. The setup bundle is firmware-agnostic; `tv setup` gates on the
-# compatibility profile.
+# Manual. The version is the VERSION file's, so raise that first; dispatch from
+# the ref you want to ship. The setup bundle is firmware-agnostic; `tv setup`
+# gates on the compatibility profile.
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Release version, e.g. 0.1.0 (tag becomes v<version>)
-        required: true
       draft:
         description: Create the release as a draft
         type: boolean
@@ -22,6 +19,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Refuse a version that is already released
+        run: |
+          tag="v$(cat VERSION)"
+          if git ls-remote --exit-code origin "refs/tags/$tag"; then
+            echo "::error::$tag exists; raise the version in VERSION"
+            exit 1
+          fi
       # The musl --help smoke test and the dropbear build run armv7 containers.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -79,6 +83,13 @@ jobs:
           build FdetProbe.csproj net6.0 modern
           build FdetProbe31.csproj netcoreapp3.1 legacy
 
+      # The archive route's payload, for TVs without the FDET device.
+      - name: Build archive payloads
+        working-directory: rooting/payloads/archive
+        run: |
+          dotnet build TvArchiveRoot.csproj -c Release -o out/modern
+          dotnet build TvArchiveRoot31.csproj -c Release -o out/legacy
+
       - name: Assemble setup bundle
         run: rooting/build-suite-bundle.sh --output "$RUNNER_TEMP/tv-setup-bundle"
 
@@ -93,7 +104,7 @@ jobs:
       - name: Stage release files
         run: |
           mkdir -p artifacts/linux-x86_64
-          tar -C "$RUNNER_TEMP" -cf artifacts/tv-setup-bundle.tar tv-setup-bundle
+          tar -C "$RUNNER_TEMP" -czf artifacts/tv-setup-bundle.tar.gz tv-setup-bundle
           install -m0755 target/release/tv rooting/target/release/tv-root \
             rooting/target/release/tv-setup artifacts/linux-x86_64/
 
@@ -163,18 +174,19 @@ jobs:
           merge-multiple: true
       # One archive per platform: the three CLIs side by side (so `tv` finds
       # `tv-root`/`tv-setup`) plus the setup bundle. Artifacts drop the exec
-      # bit, so `install -m0755` restores it.
+      # bit, so `install -m0755` restores it. The bundle is also an asset of its
+      # own: a TV that updates itself needs nothing else.
       - name: Package archives
         working-directory: dist
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
+          VERSION=$(cat ../VERSION)
           mkdir ../release
+          cp tv-setup-bundle.tar.gz ../release/
           for platform in linux-x86_64 macos-arm64 windows-x86_64; do
             name="tv-suite-$VERSION-$platform"
             mkdir "$name"
             install -m0755 "$platform"/* "$name/"
-            tar -C "$name" -xf tv-setup-bundle.tar
+            tar -C "$name" -xzf tv-setup-bundle.tar.gz
             if [ "$platform" = windows-x86_64 ]; then
               zip -qr "../release/$name.zip" "$name"
             else
@@ -185,9 +197,8 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
         run: |
-          tag="v$VERSION"
+          tag="v$(cat VERSION)"
           cat > notes.md <<EOF
           The setup bundle installs on every firmware build \`tv root --check\` reports as
           \`tested\` or \`compatible-untested\`; \`tv setup\` refuses the rest.
