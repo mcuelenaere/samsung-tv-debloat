@@ -287,7 +287,7 @@ No daemon, no evdev, no root at run time.
        help and cannot ship: the install flattens the symlink into a 10-byte
        file and the dock no longer starts.
      - **Fixed** in tv-patchd: it repairs the row whenever webappservice
-       writes and on every pass (`bins/tv-patchd/README.md`). After an
+       writes and on every pass (`tweaks/custom-home/README.md`). After an
        install it is right again about 1 s later. The cleaner home for this
        is tv-authd's installer.
 3. **Sources**. Check: XBOX SeriesX|S, PlayStation 5, Nintendo Switch with

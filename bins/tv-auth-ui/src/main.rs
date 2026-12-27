@@ -138,7 +138,7 @@ enum Action {
     Revoke(usize),
     Refresh,
     /// A Tweaks key: `hosts`, `group:<id>`, `otn_lock`, `telemetry`,
-    /// `patch:tizentube`, `patch:update`, `patch:custom_home`.
+    /// `patch:<tweak>` and `update:<tweak>` for tv-patchd's.
     Tweak(String),
     Undo,
     /// Edit the host Samsung's developer mode lets use SDB.
@@ -1317,36 +1317,36 @@ impl Ui {
     }
 
     fn apply_tweak(&mut self, key: &str) {
-        match key {
-            "patch:update" => {
-                self.set_status("Checking for a TizenTube update...");
-                self.load_tweaks(Service::Patch, Some(json!({"method": "update"})), None);
-                return;
-            }
-            "patch:tizentube" | "patch:custom_home" => {
-                let field = &key["patch:".len()..];
-                // `set` replaces the whole config: keep the other settings.
-                let mut config = self
-                    .patch
-                    .as_ref()
-                    .map_or_else(|| json!({}), |patch| patch["config"].clone());
-                let on = config[field] == true;
-                config[field] = json!(!on);
-                let message = match (field, on) {
-                    ("tizentube", true) => "TizenTube is off; YouTube is back to normal.",
-                    ("tizentube", false) => "TizenTube is on. Open YouTube to use it.",
-                    (_, true) => "Custom Home is off; the Home key opens Samsung's Home.",
-                    (_, false) => "Custom Home is on; press Home for the dock.",
-                };
-                self.set_status("Applying...");
-                self.load_tweaks(
-                    Service::Patch,
-                    Some(json!({"method": "set", "config": config})),
-                    Some(message),
-                );
-                return;
-            }
-            _ => {}
+        // tv-patchd says what to tell the user.
+        if let Some(id) = key.strip_prefix("update:") {
+            let title = patch_tweaks(self.patch.as_ref())
+                .iter()
+                .find(|tweak| tweak["id"] == id)
+                .and_then(|tweak| tweak["title"].as_str())
+                .unwrap_or(id);
+            self.set_status(format!("Checking for a {title} update..."));
+            self.load_tweaks(
+                Service::Patch,
+                Some(json!({"method": "update", "tweak": id})),
+                None,
+            );
+            return;
+        }
+        if let Some(id) = key.strip_prefix("patch:") {
+            // `set` replaces the whole config: keep the other settings.
+            let mut config = self
+                .patch
+                .as_ref()
+                .map_or_else(|| json!({}), |patch| patch["config"].clone());
+            let on = config[id] == true;
+            config[id] = json!(!on);
+            self.set_status("Applying...");
+            self.load_tweaks(
+                Service::Patch,
+                Some(json!({"method": "set", "config": config})),
+                None,
+            );
+            return;
         }
         let Some(status) = &self.tweaks else { return };
         let mut config = status["config"].clone();
@@ -1452,6 +1452,13 @@ fn state_text(app: &App, state: &State) -> String {
     }
 }
 
+/// What tv-patchd's `status` lists: a switch each, drawn as it says.
+fn patch_tweaks(patch: Option<&Value>) -> &[Value] {
+    patch
+        .and_then(|patch| patch["tweaks"].as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
 /// The Tweaks page from tv-blockd's and tv-patchd's `status`, with what
 /// each option's processes use from tv-blockd's `system` snapshot.
 fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> Vec<Block<Action>> {
@@ -1474,10 +1481,7 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
         row
     };
     let hosts_on = config["hosts"] == true;
-    let home = patch
-        .and_then(|patch| patch["report"]["home"].as_str())
-        .unwrap_or_default();
-    let mut blocks = vec![Block::Tiles(vec![
+    let mut tiles = vec![
         (
             if hosts_on {
                 report["blocked_hosts"].to_string()
@@ -1501,16 +1505,13 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
                 .to_string(),
             "telemetry services running".into(),
         ),
-        (
-            match home {
-                "org.tvauth.home" => "Dock".into(),
-                "com.samsung.tv.csfs" => "Samsung".into(),
-                "" => "?".into(),
-                other => other.into(),
-            },
-            "Home key".into(),
-        ),
-    ])];
+    ];
+    let tweaks = patch_tweaks(patch);
+    tiles.extend(tweaks.iter().filter_map(|tweak| {
+        let tile = &tweak["tile"];
+        Some((tile[0].as_str()?.to_owned(), tile[1].as_str()?.to_owned()))
+    }));
+    let mut blocks = vec![Block::Tiles(tiles)];
     let errors: Vec<String> = [report, patch.map_or(&Value::Null, |patch| &patch["report"])]
         .iter()
         .filter_map(|report| {
@@ -1658,59 +1659,51 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             "frees memory; the microphone button stops working",
         ),
     ]));
-    // Home: tv-patchd's Custom Home (when it answers), then tv-blockd's.
-    let mut home = Vec::new();
-    if let Some(patch) = patch {
-        let on = patch["config"]["tizentube"] == true;
-        let version = patch["script"]["version"].as_str().unwrap_or("?");
-        let state = if on && patch["report"]["ready"] == true {
-            "on; its options are in YouTube's settings"
-        } else if on {
-            "starting"
-        } else {
-            "off; Samsung's YouTube as it was"
-        };
-        let mut update = Row::text(
-            "Update TizenTube",
-            format!(
-                "Newest release from npm (this build pins {})",
-                patch["pinned"].as_str().unwrap_or("?")
+    // tv-patchd's tweaks (when it answers) under the headings they ask for;
+    // tv-blockd's own Home switch joins theirs.
+    let mut sections: Vec<(&str, Vec<Row<Action>>)> = Vec::new();
+    let mut add = |name, row| match sections.iter_mut().find(|(section, _)| *section == name) {
+        Some((_, rows)) => rows.push(row),
+        None => sections.push((name, vec![row])),
+    };
+    for tweak in tweaks {
+        let text = |key: &str| tweak[key].as_str().unwrap_or_default();
+        let (id, section, title) = (text("id"), text("section"), text("title"));
+        add(
+            section,
+            switch(
+                &format!("patch:{id}"),
+                title,
+                text("subtitle"),
+                tweak["on"] == true,
             ),
         );
-        update.controls.push(Control::Button {
-            label: "Update".into(),
-            tone: Tone::Normal,
-            action: Action::Tweak("patch:update".into()),
-        });
-        blocks.push(Block::Section("YouTube".into()));
-        blocks.push(Block::Rows(vec![
-            switch(
-                "patch:tizentube",
-                "TizenTube",
-                &format!("Ad blocking and SponsorBlock in Samsung's YouTube \u{00b7} {version} \u{00b7} {state}"),
-                on,
-            ),
-            update,
-        ]));
-        let custom = patch["config"]["custom_home"] == true;
-        home.push(switch(
-            "patch:custom_home",
-            "Custom Home",
-            "The Home key opens the dock over what is playing: apps, Up for inputs, Down for Settings",
-            custom,
-        ));
+        if let Some(subtitle) = tweak["update"].as_str() {
+            let mut update = Row::text(format!("Update {title}"), subtitle);
+            update.controls.push(Control::Button {
+                label: "Update".into(),
+                tone: Tone::Normal,
+                action: Action::Tweak(format!("update:{id}")),
+            });
+            add(section, update);
+        }
     }
-    home.push(switch(
-        "home_preload",
-        "Don't preload Samsung Home",
-        &format!(
-            "Frees memory; Samsung Home opens a little slower{}",
-            usage("home_preload")
+    add(
+        "Home",
+        switch(
+            "home_preload",
+            "Don't preload Samsung Home",
+            &format!(
+                "Frees memory; Samsung Home opens a little slower{}",
+                usage("home_preload")
+            ),
+            config["home_preload"] == true,
         ),
-        config["home_preload"] == true,
-    ));
-    blocks.push(Block::Section("Home".into()));
-    blocks.push(Block::Rows(home));
+    );
+    for (name, rows) in sections {
+        blocks.push(Block::Section(name.into()));
+        blocks.push(Block::Rows(rows));
+    }
     let mut undo = Row::text(
         "Undo all changes",
         "Everything above back as it was, permanent changes included",

@@ -1,0 +1,13 @@
+[package]
+name = "tv-mitm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# The tests cover the HTTP half, which links nothing from the TV.
+doctest = false
+
+[dependencies]
+tv-tizen.workspace = true
+tv-tweak.workspace = true

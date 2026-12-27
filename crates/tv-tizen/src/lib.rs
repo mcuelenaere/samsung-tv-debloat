@@ -13,6 +13,8 @@ pub mod svg;
 pub mod tls;
 pub mod vconf;
 #[cfg(target_os = "linux")]
+pub mod was;
+#[cfg(target_os = "linux")]
 pub mod watch;
 
 use std::ffi::{CStr, CString};
