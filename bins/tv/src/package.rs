@@ -1,10 +1,11 @@
 //! `tv package <tv> ...`: run the TV's installed `tv-pkg` as root over SSH.
 //!
 //! `tv-pkg` manages the TV's own files and services, so it only runs there.
-//! The remote script copies the installed binary into a private `/run`
-//! directory first, as the setup driver does, because UEP refuses unsigned
-//! ELFs under `/opt`. For `install`/`verify`, the local `.tvpkg` is streamed
-//! over SSH's stdin into that directory.
+//! UEP refuses unsigned ELFs under `/opt`, and Tizen 9 also refuses copies in
+//! `/run`. So, like the setup driver, the remote script starts it in a
+//! transient unit that sees `/opt/tv-suite/bin` read-only below `/run/opt`.
+//! For `install`/`verify`, the local `.tvpkg` is streamed over SSH's stdin
+//! into a private `/run` directory.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -25,6 +26,13 @@ given. Needs a TV set up with `tv setup` and an SSH key it accepts.";
 
 /// Where the `tv-pkg` component installs the binary on the TV.
 pub const REMOTE_TV_PKG: &str = "/opt/tv-suite/bin/tv-pkg";
+/// Starts a program that finds the suite's own programs (`tv-pkg`, `tv-authd`,
+/// packages' undo commands) where UEP lets them run. The same call as
+/// `privileged` in the setup driver.
+const UNIT: &str = "systemd-run --quiet --wait --pipe --collect \
+     -p SmackProcessLabel=System::Privileged \
+     -p BindReadOnlyPaths=/opt/tv-suite/bin:/run/opt/tv-suite/bin \
+     -p BindReadOnlyPaths=-/opt/tv-auth:/run/opt/tv-auth";
 /// Parent of the private per-run directory on the TV.
 pub const REMOTE_RUN: &str = "/run";
 
@@ -92,9 +100,8 @@ fn remote_script(args: &[String]) -> (String, Option<&str>) {
         "src={REMOTE_TV_PKG}\n\
          [ -x \"$src\" ] || {{ echo \"tv-pkg is not installed on this TV; run tv setup first\" >&2; exit 127; }}\n\
          dir=$(mktemp -d {REMOTE_RUN}/tv-package.XXXXXX) || exit 1\n\
-         cp \"$src\" \"$dir/tv-pkg\" && chmod 700 \"$dir/tv-pkg\" || {{ rm -rf \"$dir\"; exit 1; }}\n\
          {receive}\
-         \"$dir/tv-pkg\" {}\n\
+         {UNIT} /bin/sh -c 'exec \"$0\" \"$@\"' \"/run$src\" {} </dev/null\n\
          rc=$?\n\
          rm -rf \"$dir\"\n\
          exit $rc\n",
@@ -122,7 +129,7 @@ mod tests {
         assert_eq!(upload, Some("./my pkg.tvpkg"));
         assert!(script.contains("cat > \"$dir/package.tvpkg\""), "{script}");
         assert!(
-            script.contains("\"$dir/tv-pkg\" 'install' \"$dir/package.tvpkg\" '--json'"),
+            script.contains("\"/run$src\" 'install' \"$dir/package.tvpkg\" '--json'"),
             "{script}"
         );
     }
@@ -134,7 +141,7 @@ mod tests {
         assert_eq!(upload, None);
         assert!(!script.contains("cat >"), "{script}");
         assert!(
-            script.contains("\"$dir/tv-pkg\" 'status' 'it'\\''s'"),
+            script.contains("\"/run$src\" 'status' 'it'\\''s'"),
             "{script}"
         );
     }

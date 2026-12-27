@@ -147,10 +147,14 @@ fn package_runs_tv_pkg_over_ssh_and_streams_the_file() {
         &bin.join("ssh"),
         &format!(
             "printf 'dest=%s\\n' \"$2\"\n\
-             exec sh -c \"$(printf %s \"$3\" | sed 's#/opt/tv-suite/bin#{}#; s#/run/#{}/#')\"",
+             exec sh -c \"$(printf %s \"$3\" | sed 's#/run$src#$src#; s#/opt/tv-suite/bin#{}#; s#/run/#{}/#')\"",
             opt.display(),
             run.display()
         ),
+    );
+    helper(
+        &bin.join("systemd-run"),
+        "while [ \"$1\" != /bin/sh ]; do shift; done; exec \"$@\"",
     );
     let package = root.join("my pkg.tvpkg");
     fs::write(&package, "PAYLOAD").unwrap();
