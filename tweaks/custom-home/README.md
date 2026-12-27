@@ -38,3 +38,9 @@ from Samsung's Home. tv-patchd points the row back at the manager
 (inotify on `/opt/dbspace`) and on every pass, whatever the configuration.
 Owner and SMACK label are restored as for the YouTube row. An install of the
 suite rewrites the row, and it is repaired about 1 s later.
+
+webappservice also sets `is_network=1` on the row. For such an app Samsung's
+launcher (`litewebappservice`, used by Home and Apps) checks the gateway first
+and shows a network popup instead of starting it, so the manager could not be
+opened before the TV was online. The same repair sets `is_network=0`, as
+Samsung does for its own offline apps such as the User Guide.

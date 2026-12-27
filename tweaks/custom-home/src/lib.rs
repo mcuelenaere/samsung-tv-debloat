@@ -135,18 +135,21 @@ fn reconcile_home(on: bool, errors: &mut Vec<String>) -> String {
 /// every launch of the package's id) to an app of its own choosing; for
 /// `org.tvauth.ui` that is the hidden dock, which made the manager both
 /// invisible in Samsung's Home and unlaunchable. Points it back at the
-/// manager. Returns whether it changed anything.
+/// manager. It also marks the app as needing a network, and Samsung's launcher
+/// then refuses to start it without one; the manager works offline, so clears
+/// that too. Returns whether it changed anything.
 fn repair_suite_row() -> Result<bool, String> {
     let wrong = tv_tizen::pkgdb::query_text(
         was::DATABASE,
-        "SELECT id FROM widgetinfo WHERE id = ?1 AND (tizen_id != ?1 OR is_hidden != 0)",
+        "SELECT id FROM widgetinfo WHERE id = ?1 AND \
+         (tizen_id != ?1 OR is_hidden != 0 OR is_network != 0)",
         &[SUITE_APP],
     )?;
     if wrong.is_empty() {
         return Ok(false);
     }
     was::write(
-        "UPDATE widgetinfo SET tizen_id = ?1, is_hidden = 0 WHERE id = ?1",
+        "UPDATE widgetinfo SET tizen_id = ?1, is_hidden = 0, is_network = 0 WHERE id = ?1",
         &[SUITE_APP],
     )?;
     log("repaired TV suite's webappservice row");
