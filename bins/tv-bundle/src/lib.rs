@@ -157,14 +157,6 @@ pub struct FdetBundle {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct PersistenceBundle {
-    pub hook: BundleFile,
-    pub apply: BundleFile,
-    pub units: Vec<BundleFile>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct SetupManifest {
     pub format: u32,
     pub bundle_sha256: String,
@@ -172,7 +164,7 @@ pub struct SetupManifest {
     pub tv_pkg: BundleFile,
     pub driver: BundleFile,
     pub packages: Vec<BundlePackage>,
-    pub persistence: PersistenceBundle,
+    pub persistence_hook: BundleFile,
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
@@ -430,8 +422,6 @@ fn zip_datetime() -> zip::DateTime {
 /// setup-driver.sh
 /// packages/<ordered .tvpkg files>
 /// persistence/parseinfo.sh
-/// persistence/tv-apply.sh
-/// persistence/units/<five project unit files>
 /// ```
 pub fn build_setup_manifest(
     root: &Path,
@@ -468,18 +458,6 @@ pub fn build_setup_manifest(
             "setup bundle needs at least one package",
         ));
     }
-    let unit_names = [
-        "dropbear.service",
-        "tv-authd.service",
-        "tv-auth-popupd.service",
-        "tv-blockd.service",
-        "tv-patchd.service",
-    ];
-    let mut units = unit_names
-        .iter()
-        .map(|name| file(&format!("persistence/units/{name}")))
-        .collect::<io::Result<Vec<_>>>()?;
-    units.sort_by(|left, right| left.path.cmp(&right.path));
     let mut manifest = SetupManifest {
         format: SETUP_FORMAT,
         bundle_sha256: String::new(),
@@ -490,11 +468,7 @@ pub fn build_setup_manifest(
         tv_pkg: file("tv-pkg")?,
         driver: file("setup-driver.sh")?,
         packages,
-        persistence: PersistenceBundle {
-            hook: file("persistence/parseinfo.sh")?,
-            apply: file("persistence/tv-apply.sh")?,
-            units,
-        },
+        persistence_hook: file("persistence/parseinfo.sh")?,
     };
     manifest.bundle_sha256 = bundle_digest(&manifest);
     let bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -526,15 +500,8 @@ pub fn bundle_digest(manifest: &SetupManifest) -> String {
     }
     rows.push(format!(
         "persistence-hook {} {}",
-        manifest.persistence.hook.path, manifest.persistence.hook.sha256
+        manifest.persistence_hook.path, manifest.persistence_hook.sha256
     ));
-    rows.push(format!(
-        "persistence-apply {} {}",
-        manifest.persistence.apply.path, manifest.persistence.apply.sha256
-    ));
-    for unit in &manifest.persistence.units {
-        rows.push(format!("persistence-unit {} {}", unit.path, unit.sha256));
-    }
     rows.sort();
     sha256(rows.join("\n").as_bytes())
 }
@@ -702,19 +669,6 @@ mod tests {
         write(&dir.path().join("setup-driver.sh"), b"#!/bin/sh\n");
         write(&dir.path().join("packages/a.tvpkg"), b"A");
         write(&dir.path().join("persistence/parseinfo.sh"), b"hook");
-        write(&dir.path().join("persistence/tv-apply.sh"), b"apply");
-        for name in [
-            "dropbear.service",
-            "tv-authd.service",
-            "tv-auth-popupd.service",
-            "tv-blockd.service",
-            "tv-patchd.service",
-        ] {
-            write(
-                &dir.path().join("persistence/units").join(name),
-                name.as_bytes(),
-            );
-        }
         let output = dir.path().join("setup-manifest.json");
         let manifest = build_setup_manifest(
             dir.path(),

@@ -25,7 +25,6 @@ mod payload_tests {
         let persistence = driver.find("persistence is deliberately last").unwrap();
         assert!(packages < persistence);
         assert!(driver.contains("setup-status=ok"));
-        assert!(driver.contains("action=install") || driver.contains("ACTION=install"));
         assert!(driver.contains("chsmack"));
         assert!(driver.contains("authorized_keys"));
     }
@@ -74,7 +73,7 @@ mod payload_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!code.contains(" in $("), "word-splitting loop in driver");
-        assert_eq!(code.matches("done 3<<EOF").count(), 4);
+        assert_eq!(code.matches("done 3<<EOF").count(), 3);
     }
 
     #[test]
@@ -90,12 +89,58 @@ mod payload_tests {
         assert!(driver.contains("PRISTINE_HOOK_SHA=c6369e7dec69408e"));
     }
 
+    /// Runs the driver's own hook functions on a scratch directory: Samsung's
+    /// original is backed up once and replaced, an unknown hook is left alone.
     #[test]
-    fn setup_driver_backs_up_the_original_hook_before_replacing_it() {
+    fn setup_driver_only_replaces_a_known_hook() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
-        let backup = driver.find("hook-backup=saved").unwrap();
-        let apply = driver.find("sh -s < \"$stage/tv-apply.sh\"").unwrap();
-        assert!(backup < apply);
+        let function = |name: &str| {
+            let start = driver.find(&format!("\n{name}() {{")).unwrap();
+            let end = driver[start..].find("\n}\n").unwrap();
+            &driver[start..start + end + 3]
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+        std::fs::write(path("new"), "suite").unwrap();
+        let script = format!(
+            "set -eu\nHOOK=hook HOOK_ORIGINAL=original PRISTINE_HOOK_SHA={}\n\
+             chown() {{ :; }}\nchsmack() {{ :; }}\n{}{}{}{}persist_hook new {}\n",
+            crate::bundle::sha256(b"stock"),
+            function("fail"),
+            function("sha_file"),
+            function("install_hook"),
+            function("persist_hook"),
+            crate::bundle::sha256(b"suite"),
+        );
+        let run = || {
+            std::process::Command::new("sh")
+                .args(["-c", &script])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+        };
+
+        std::fs::write(path("hook"), "stock").unwrap();
+        for _ in 0..2 {
+            let output = run();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                (read("hook"), read("original")),
+                ("suite".into(), "stock".into())
+            );
+        }
+
+        std::fs::write(path("hook"), "unknown").unwrap();
+        assert!(!run().status.success());
+        assert_eq!(read("hook"), "unknown");
+
+        // A corrupt new hook never reaches the live path.
+        std::fs::write(path("hook"), "stock").unwrap();
+        std::fs::write(path("new"), "corrupt").unwrap();
+        assert!(!run().status.success());
+        assert_eq!(read("hook"), "stock");
+        assert!(!path("hook.tv-suite-new").exists());
     }
 
     #[test]

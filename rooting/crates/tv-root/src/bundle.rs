@@ -44,14 +44,6 @@ pub struct FdetBundle {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct PersistenceBundle {
-    pub hook: BundleFile,
-    pub apply: BundleFile,
-    pub units: Vec<BundleFile>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct SetupManifest {
     pub format: u32,
     pub bundle_sha256: String,
@@ -59,7 +51,7 @@ pub struct SetupManifest {
     pub tv_pkg: BundleFile,
     pub driver: BundleFile,
     pub packages: Vec<BundlePackage>,
-    pub persistence: PersistenceBundle,
+    pub persistence_hook: BundleFile,
 }
 
 impl SetupManifest {
@@ -71,14 +63,12 @@ impl SetupManifest {
             self.fdet.legacy.runtime_config.clone(),
             self.tv_pkg.clone(),
             self.driver.clone(),
-            self.persistence.hook.clone(),
-            self.persistence.apply.clone(),
+            self.persistence_hook.clone(),
         ];
         files.extend(self.packages.iter().map(|package| BundleFile {
             path: package.path.clone(),
             sha256: package.sha256.clone(),
         }));
-        files.extend(self.persistence.units.iter().cloned());
         files
     }
 }
@@ -127,11 +117,6 @@ impl Bundle {
         }
         if self.manifest.packages.is_empty() {
             return Err(Error::bundle("setup bundle contains no packages"));
-        }
-        if self.manifest.persistence.units.len() != 5 {
-            return Err(Error::bundle(
-                "setup bundle must contain all five persistence unit files",
-            ));
         }
         Ok(())
     }
@@ -223,15 +208,8 @@ pub fn digest_rows(manifest: &SetupManifest) -> Vec<String> {
     }
     rows.push(format!(
         "persistence-hook {} {}",
-        manifest.persistence.hook.path, manifest.persistence.hook.sha256
+        manifest.persistence_hook.path, manifest.persistence_hook.sha256
     ));
-    rows.push(format!(
-        "persistence-apply {} {}",
-        manifest.persistence.apply.path, manifest.persistence.apply.sha256
-    ));
-    for unit in &manifest.persistence.units {
-        rows.push(format!("persistence-unit {} {}", unit.path, unit.sha256));
-    }
     rows.sort();
     rows
 }
@@ -297,7 +275,6 @@ pub mod tests {
             ("tv-pkg", b"pkg".as_slice()),
             ("setup-driver.sh", b"#!/bin/sh\n".as_slice()),
             ("persistence/parseinfo.sh", b"hook".as_slice()),
-            ("persistence/tv-apply.sh", b"apply".as_slice()),
             ("packages/a.tvpkg", b"A".as_slice()),
         ] {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
@@ -307,27 +284,7 @@ pub mod tests {
                 sha256: sha256(bytes),
             });
         }
-        for name in [
-            "dropbear.service",
-            "tv-authd.service",
-            "tv-auth-popupd.service",
-            "tv-blockd.service",
-            "tv-patchd.service",
-        ] {
-            let path = format!("persistence/units/{name}");
-            std::fs::create_dir_all(root.join("persistence/units")).unwrap();
-            std::fs::write(root.join(&path), name.as_bytes()).unwrap();
-            files.push(BundleFile {
-                path,
-                sha256: sha256(name.as_bytes()),
-            });
-        }
         let find = |path: &str| files.iter().find(|file| file.path == path).unwrap().clone();
-        let units = files
-            .iter()
-            .filter(|file| file.path.starts_with("persistence/units/"))
-            .cloned()
-            .collect();
         let mut manifest = SetupManifest {
             format: FORMAT,
             bundle_sha256: String::new(),
@@ -348,11 +305,7 @@ pub mod tests {
                 path: "packages/a.tvpkg".into(),
                 sha256: find("packages/a.tvpkg").sha256,
             }],
-            persistence: PersistenceBundle {
-                hook: find("persistence/parseinfo.sh"),
-                apply: find("persistence/tv-apply.sh"),
-                units,
-            },
+            persistence_hook: find("persistence/parseinfo.sh"),
         };
         manifest.bundle_sha256 = bundle_digest(&manifest);
         std::fs::write(

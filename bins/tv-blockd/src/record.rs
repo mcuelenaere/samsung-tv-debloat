@@ -60,6 +60,16 @@ pub struct Freed {
 }
 
 impl Changes {
+    /// Forgets what a reboot already undid: every unit starts again, and
+    /// `/tmp` is a tmpfs, so the brake files in it are gone.
+    pub fn start_boot(&mut self, boot_id: String) {
+        if self.boot_id != boot_id {
+            self.stopped.clear();
+            self.created.retain(|path| !path.starts_with("/tmp/"));
+            self.boot_id = boot_id;
+        }
+    }
+
     /// Folds the single auto-update value of an older record into
     /// `otn_vconf`; an entry already there wins, because only a newer
     /// tv-blockd writes it. Returns whether the record changed.
@@ -103,6 +113,21 @@ mod tests {
         assert_eq!(parsed.otn_vconf, changes.otn_vconf);
         assert_eq!(parsed.stopped, changes.stopped);
         assert!(parsed.otn_autoupdate.is_none());
+    }
+
+    #[test]
+    fn a_reboot_forgets_tmp_brakes_but_not_persistent_ones() {
+        let mut changes = Changes {
+            boot_id: "old".into(),
+            stopped: vec!["a.service".into()],
+            created: vec!["/opt/brake".into(), "/tmp/a".into(), "/tmp/a".into()],
+            ..Changes::default()
+        };
+        changes.start_boot("old".into());
+        assert_eq!((changes.stopped.len(), changes.created.len()), (1, 3));
+        changes.start_boot("new".into());
+        assert!(changes.stopped.is_empty());
+        assert_eq!(changes.created, ["/opt/brake"]);
     }
 
     #[test]

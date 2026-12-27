@@ -39,7 +39,6 @@ cleanup() {
     trap - EXIT
     [ "$status" -eq 0 ] || echo "setup-status=failed"
     rm -rf "$RUN" "$BOOT" || true
-    [ -z "${stage:-}" ] || rm -rf "$stage" || true
     exit "$status"
 }
 trap cleanup EXIT
@@ -95,13 +94,32 @@ TRUST=/opt/tv-auth/trust
 STOCK_FINGERPRINTS=/usr/share/ca-certificates/fingerprint/fingerprint_list.xml
 STOCK_TIZEN_CA=/usr/share/ca-certificates/tizen
 
-# Replace the live hook with a file that must be Samsung's original.
-restore_hook() {
-    [ "$(sha_file "$1")" = "$PRISTINE_HOOK_SHA" ] || fail "$1 is not Samsung's original hook"
-    tmp=$HOOK.tv-suite-restore
-    cp "$1" "$tmp" && chown 0:0 "$tmp" && chmod 755 "$tmp" && chsmack -a _ "$tmp" &&
-        mv -f "$tmp" "$HOOK" || { rm -f "$tmp"; fail "hook restore failed"; }
-    [ "$(sha_file "$HOOK")" = "$PRISTINE_HOOK_SHA" ] || fail "hook restore failed"
+# Atomically replace the live hook with file $1, which must have SHA-256 $2.
+install_hook() {
+    tmp=$HOOK.tv-suite-new
+    cp "$1" "$tmp" && [ "$(sha_file "$tmp")" = "$2" ] &&
+        chown 0:0 "$tmp" && chmod 755 "$tmp" && chsmack -a _ "$tmp" && sync &&
+        mv -f "$tmp" "$HOOK" || { rm -f "$tmp"; fail "cannot install hook $1"; }
+}
+
+# Install the suite's hook $1 (SHA-256 $2) over Samsung's original, which is
+# kept for uninstall, or over itself. Any other live hook is refused: when the
+# suite's hook changes, accept the released one's hash here too.
+persist_hook() {
+    [ -f "$HOOK" ] && [ ! -L "$HOOK" ] || fail "$HOOK is not a regular file"
+    case "$(sha_file "$HOOK")" in
+        "$PRISTINE_HOOK_SHA")
+            if [ ! -f "$HOOK_ORIGINAL" ]; then
+                cp "$HOOK" "$HOOK_ORIGINAL.tmp" && chown 0:0 "$HOOK_ORIGINAL.tmp" &&
+                    chmod 600 "$HOOK_ORIGINAL.tmp" &&
+                    mv -f "$HOOK_ORIGINAL.tmp" "$HOOK_ORIGINAL" ||
+                    fail "cannot back up the original hook"
+                echo "hook-backup=saved"
+            fi ;;
+        "$2") ;;
+        *) fail "unknown live hook $HOOK; refusing to replace it" ;;
+    esac
+    install_hook "$1" "$2"
 }
 
 # Remove every installed component (reverse install order: the UI goes while
@@ -114,13 +132,14 @@ uninstall() {
         tvpkg remove "$id" || fail "tv-pkg remove failed: $id"
         echo "component-removed=$id"
     done
+    # Older setups staged the hook in /opt/tv-deploy.
     rm -rf /opt/tv-units /opt/tv-deploy
     if [ -f "$HOOK_ORIGINAL" ]; then
-        restore_hook "$HOOK_ORIGINAL"
+        install_hook "$HOOK_ORIGINAL" "$PRISTINE_HOOK_SHA"
         rm -f "$HOOK_ORIGINAL"
         echo "hook=restored"
     elif [ -f "$ROOT/parseinfo.sh.original" ]; then
-        restore_hook "$ROOT/parseinfo.sh.original"
+        install_hook "$ROOT/parseinfo.sh.original" "$PRISTINE_HOOK_SHA"
         echo "hook=restored"
     elif [ "$(sha_file "$HOOK")" = "$PRISTINE_HOOK_SHA" ]; then
         echo "hook=original"
@@ -319,53 +338,11 @@ done 3<<EOF
 $(sed -n 's/^package //p' "$PLAN")
 EOF
 
-# Guarded persistence is deliberately last.
-stage=/opt/tv-deploy/setup-$$
-mkdir -p /opt/tv-deploy
-chmod 700 /opt/tv-deploy
-chown 0:0 /opt/tv-deploy
-chsmack -a System::Shared /opt/tv-deploy 2>/dev/null || true
-mkdir "$stage"
-chmod 700 "$stage"
-chown 0:0 "$stage"
-chsmack -a System::Shared "$stage" 2>/dev/null || true
-hook_path=$(sed -n 's/^persistence_hook //p' "$PLAN" | { read -r path sha; echo "$path"; })
-apply_path=$(sed -n 's/^persistence_apply //p' "$PLAN" | { read -r path sha; echo "$path"; })
-target_hook_sha=$(sha_file "$ROOT/$hook_path")
-cp "$ROOT/$apply_path" "$stage/tv-apply.sh"
-cp "$ROOT/$hook_path" "$stage/parseinfo.sh"
-unit_rows=
-while read -r path target <&3; do
-    [ -n "$path" ] || continue
-    name=${path##*/}
-    cp "$ROOT/$path" "$stage/$name"
-    live=/opt/tv-units/$name
-    [ -f "$live" ] || fail "missing live unit $name; install its component first"
-    accepted=$(sha_file "$live")
-    if [ -n "$unit_rows" ]; then
-        unit_rows="$unit_rows $name:$accepted:$target"
-    else
-        unit_rows="$name:$accepted:$target"
-    fi
-done 3<<EOF
-$(sed -n 's/^persistence_unit //p' "$PLAN")
-EOF
-[ "$(sha_file "$stage/parseinfo.sh")" = "$target_hook_sha" ] || fail "staged hook changed"
-accepted_hook_sha=$(sha_file "$HOOK")
-# Keep Samsung's original hook before the first replacement, for uninstall.
-if [ ! -f "$HOOK_ORIGINAL" ] && [ "$accepted_hook_sha" = "$PRISTINE_HOOK_SHA" ]; then
-    cp "$HOOK" "$HOOK_ORIGINAL.tmp" && chown 0:0 "$HOOK_ORIGINAL.tmp" &&
-        chmod 600 "$HOOK_ORIGINAL.tmp" && mv -f "$HOOK_ORIGINAL.tmp" "$HOOK_ORIGINAL" ||
-        fail "cannot back up the original hook"
-    echo "hook-backup=saved"
-fi
-ACTION=install \
-STAGE="$stage" \
-ACCEPTED_HOOK_SHA="$accepted_hook_sha" \
-TARGET_HOOK_SHA="$target_hook_sha" \
-STAGED_HOOK=parseinfo.sh \
-UNIT_ROWS="$unit_rows" \
-    sh -s < "$stage/tv-apply.sh" || fail "persistence apply failed"
+# Guarded persistence is deliberately last. tv-pkg already installed the units.
+hook_path=$(sed -n 's/^persistence_hook \([^ ]*\) .*/\1/p' "$PLAN")
+hook_sha=$(sed -n 's/^persistence_hook [^ ]* //p' "$PLAN")
+[ -n "$hook_path" ] && [ -n "$hook_sha" ] || fail "incomplete hook row in the plan"
+persist_hook "$ROOT/$hook_path" "$hook_sha"
 
 for unit in tv-authd.service dropbear.service tv-auth-popupd.service tv-blockd.service tv-patchd.service; do
     systemctl is-active --quiet "$unit" || fail "service is not active: $unit"
@@ -387,6 +364,5 @@ EOF
     printf 'runtime=%s\n' "$RUNTIME"
 } > /opt/tv-suite/var/setup.log
 
-rm -rf "$stage"
 rm -rf "$ROOT"
 echo "setup-status=ok"

@@ -197,20 +197,13 @@ fn stage_and_execute<T: Transport>(
         ),
         (
             "persistence/parseinfo.sh",
-            bundle.path(&bundle.manifest.persistence.hook.path)?,
-        ),
-        (
-            "persistence/tv-apply.sh",
-            bundle.path(&bundle.manifest.persistence.apply.path)?,
+            bundle.path(&bundle.manifest.persistence_hook.path)?,
         ),
         (
             "setup-manifest.json",
             bundle.root().join("setup-manifest.json"),
         ),
     ];
-    for unit in &bundle.manifest.persistence.units {
-        files.push((&unit.path, bundle.path(&unit.path)?));
-    }
     for package in &bundle.manifest.packages {
         files.push((&package.path, bundle.path(&package.path)?));
     }
@@ -332,16 +325,9 @@ pub fn plan(
         format!("key={}", if has_key { "ssh-key.pub" } else { "-" }),
         format!(
             "persistence_hook {} {}",
-            bundle.manifest.persistence.hook.path, bundle.manifest.persistence.hook.sha256
-        ),
-        format!(
-            "persistence_apply {} {}",
-            bundle.manifest.persistence.apply.path, bundle.manifest.persistence.apply.sha256
+            bundle.manifest.persistence_hook.path, bundle.manifest.persistence_hook.sha256
         ),
     ];
-    for unit in &bundle.manifest.persistence.units {
-        lines.push(format!("persistence_unit {} {}", unit.path, unit.sha256));
-    }
     for package in &bundle.manifest.packages {
         lines.push(format!(
             "package {} {} {}",
@@ -375,17 +361,10 @@ fn verify_rows(bundle: &Bundle, runtime: Runtime) -> Vec<(String, String)> {
             bundle.manifest.driver.sha256.clone(),
         ),
         (
-            bundle.manifest.persistence.hook.path.clone(),
-            bundle.manifest.persistence.hook.sha256.clone(),
-        ),
-        (
-            bundle.manifest.persistence.apply.path.clone(),
-            bundle.manifest.persistence.apply.sha256.clone(),
+            bundle.manifest.persistence_hook.path.clone(),
+            bundle.manifest.persistence_hook.sha256.clone(),
         ),
     ];
-    for unit in &bundle.manifest.persistence.units {
-        rows.push((unit.path.clone(), unit.sha256.clone()));
-    }
     for package in &bundle.manifest.packages {
         rows.push((package.path.clone(), package.sha256.clone()));
     }

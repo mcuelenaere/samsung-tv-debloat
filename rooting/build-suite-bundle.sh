@@ -22,7 +22,7 @@ trap 'rm -rf "$WORK"' EXIT
 SRC=$WORK/source
 BUNDLE=$WORK/bundle
 mkdir -p "$SRC" "$BUNDLE/packages" "$BUNDLE/fdet/modern" "$BUNDLE/fdet/legacy" \
-    "$BUNDLE/persistence/units"
+    "$BUNDLE/persistence"
 
 TV_PKG_BIN=${TV_PKG_BIN:-$REPO/bins/tv-pkg/out/tv-pkg}
 FDET_MODERN_DIR=${FDET_MODERN_DIR:-$HERE/payloads/fdet/out/modern}
@@ -79,10 +79,6 @@ install -m 0644 "$FDET_LEGACY_DIR/FdetProbe.runtimeconfig.json" \
 install -m 0755 "$TV_PKG_BIN" "$BUNDLE/tv-pkg"
 install -m 0755 "$HERE/payloads/setup/setup-driver.sh" "$BUNDLE/setup-driver.sh"
 install -m 0644 "$HERE/payloads/persistence/parseinfo.sh" "$BUNDLE/persistence/parseinfo.sh"
-install -m 0755 "$HERE/payloads/persistence/tv-apply.sh" "$BUNDLE/persistence/tv-apply.sh"
-for unit in dropbear.service tv-authd.service tv-auth-popupd.service tv-blockd.service tv-patchd.service; do
-    install -m 0644 "$SRC/$unit" "$BUNDLE/persistence/units/$unit"
-done
 
 # Build-agnostic: `tv setup` gates on the compatibility profile instead.
 "$BUNDLER" setup --source "$BUNDLE" \
