@@ -15,6 +15,12 @@ pub struct Site {
     pub csp: Option<&'static str>,
 }
 
+/// The page of an app that has only one: not its scripts and pictures.
+pub fn is_html_path(target: &str) -> bool {
+    let path = target.split(['?', '#']).next().unwrap_or_default();
+    path.ends_with('/') || path.ends_with(".html")
+}
+
 pub const MAX_PAGE: usize = 8 << 20;
 const MAX_HEAD: usize = 64 * 1024;
 /// Chunk-size and trailer lines.
@@ -442,6 +448,13 @@ mod tests {
             output: output.clone(),
         };
         (stream, output)
+    }
+
+    #[test]
+    fn page_matching() {
+        assert!(is_html_path("/release/index.html?a=1"));
+        assert!(is_html_path("/"));
+        assert!(!is_html_path("/release/app.js?x=/"));
     }
 
     #[test]

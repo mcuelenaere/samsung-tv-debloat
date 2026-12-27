@@ -8,6 +8,7 @@ business, in a crate of its own:
 |---|---|---|
 | [`tweaks/youtube`](../../tweaks/youtube/README.md) | `tizentube` | TizenTube in Samsung's YouTube |
 | [`tweaks/vtmgo`](../../tweaks/vtmgo/README.md) | `vtmgo` | Skips ads in VTM GO |
+| [`tweaks/vrtmax`](../../tweaks/vrtmax/README.md) | `vrtmax` | Skips what VRT MAX plays before a programme |
 | [`tweaks/custom-home`](../../tweaks/custom-home/README.md) | `custom_home` | The Home key opens the suite's dock |
 
 ## Adding a tweak
@@ -26,10 +27,10 @@ business, in a crate of its own:
    the list in `src/main.rs`.
 
 The TV suite app needs no change: it draws what `status` lists. A tweak never
-uses this crate or another tweak. To change the pages an app loads, use
-`crates/tv-mitm` (the proxy and the script injection, and for an app without a
-proxy setting the redirect and the certificate trust); for the TV's own
-libraries and databases, `crates/tv-tizen`.
+uses this crate or another tweak. For an app that is only a shell around a web
+page there is nothing to implement: describe it with
+[`tv_mitm::webapp`](../../crates/tv-mitm/README.md) and write the script. For
+the TV's own libraries and databases, use `crates/tv-tizen`.
 
 All tweaks run on the daemon's one thread, one after the other: a slow
 `reconcile` delays the others and the control socket. Anything that waits for

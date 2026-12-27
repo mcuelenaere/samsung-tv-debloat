@@ -11,9 +11,11 @@ mod daemon;
 /// Every tweak, in the order the TV suite app lists them.
 #[cfg(target_os = "linux")]
 fn tweaks() -> std::io::Result<Vec<Box<dyn tv_tweak::Tweak>>> {
+    use tv_mitm::webapp::Patched;
     Ok(vec![
         Box::new(tweak_youtube::Youtube::start()?),
-        Box::new(tweak_vtmgo::VtmGo::start()?),
+        Box::new(Patched::start(&tweak_vtmgo::APP)?),
+        Box::new(Patched::start(&tweak_vrtmax::APP)?),
         Box::new(tweak_custom_home::CustomHome::start()),
     ])
 }

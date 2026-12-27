@@ -3,7 +3,7 @@
 //! verifying TLS towards the site, and a script added to the site's pages.
 //!
 //! An app gets here through its own proxy setting, or through [`redirect`]
-//! and `trust`.
+//! and `trust`; `webapp` does all of that for apps that are only a page.
 
 pub mod dns;
 pub mod http;
@@ -13,3 +13,5 @@ pub mod redirect;
 pub mod proxy;
 #[cfg(all(target_os = "linux", not(test)))]
 pub mod trust;
+#[cfg(all(target_os = "linux", not(test)))]
+pub mod webapp;

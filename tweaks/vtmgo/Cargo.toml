@@ -9,7 +9,4 @@ publish = false
 doctest = false
 
 [dependencies]
-serde_json.workspace = true
 tv-mitm.workspace = true
-tv-tizen.workspace = true
-tv-tweak.workspace = true

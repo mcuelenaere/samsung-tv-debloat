@@ -1,4 +1,11 @@
-use crate::is_html_path;
+//! A tweak for an app that is only a page on the web: the page's name is
+//! redirected to a listener of ours, which adds a script to it. Everything
+//! but the script and the texts is the same for each app (see the README).
+
+use crate::http::{is_html_path, Script, Site};
+use crate::proxy::{self, Redirected, IDLE};
+use crate::redirect;
+use crate::trust::Trust;
 use serde_json::json;
 use std::fs;
 use std::io;
@@ -9,56 +16,64 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tv_mitm::http::{Script, Site};
-use tv_mitm::proxy::{self, Redirected, IDLE};
-use tv_mitm::redirect;
-use tv_mitm::trust::Trust;
 use tv_tizen::{pkgdb, tls};
-use tv_tweak::{log, run, Status, Tweak};
+use tv_tweak::{log, run, Status, Tweak, STATE};
 
-const APP: &str = "P32gyYud3Y.VTMGO";
-const HOST: &str = "samsung.vtmgo.be";
-/// Our samsung.vtmgo.be; an app's https goes to port 443.
-const ADDRESS: &str = "127.0.0.2";
-const LISTEN: &str = "127.0.0.2:443";
-const CERT: &str = "/opt/tv-suite/var/patchd/vtmgo.crt";
-const KEY: &str = "/opt/tv-suite/var/patchd/vtmgo.key";
-const CA: &str = "/opt/tv-suite/var/patchd/vtmgo-ca.der";
 /// The certificate is rechecked this often.
 const SETUP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
+/// What differs per app.
+pub struct WebApp {
+    /// [`Tweak::id`], also the name of its files.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub app: &'static str,
+    /// Where its page is.
+    pub host: &'static str,
+    /// Our `host`, at port 443: a loopback address no other tweak uses.
+    pub address: &'static str,
+    /// CA nickname and subject.
+    pub ca: &'static str,
+    pub script: &'static [u8],
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    /// What to tell the user after switching it on, and off.
+    pub switched: [&'static str; 2],
+}
+
 const SITE: Site = Site {
-    script_path: "/tv-suite/vtmgo.js",
+    script_path: "/tv-suite/tweak.js",
     is_page: is_html_path,
     first: true,
     csp: None,
 };
 
-/// Makes samsung.vtmgo.be's certificate and the CA that signs it. Every web
-/// app trusts that CA, so it is constrained to this one name and its key is
+/// Makes the certificate of `$host` and the CA that signs it. Every web app
+/// trusts that CA, so it is constrained to this one name and its key is
 /// deleted once it has signed: nothing can be issued from it afterwards.
 const SETUP: &str = r#"set -e
 umask 077
-cd /opt/tv-suite/var/patchd
-trap 'rm -f vtmgo-ca.key vtmgo-ca.srl vtmgo.csr vtmgo.cnf' EXIT
-if [ ! -s vtmgo.key ] || [ ! -s vtmgo-ca.der ] || ! openssl x509 -in vtmgo.crt -noout -checkend 2592000 >/dev/null 2>&1; then
-  rm -f vtmgo.crt vtmgo.key vtmgo-ca.der
-  printf '%s\n' '[req]' 'distinguished_name=dn' 'prompt=no' '[dn]' 'CN=tv-suite VTM GO CA' \
+cd "$state"
+trap 'rm -f $id-ca.key $id-ca.srl $id.csr $id.cnf' EXIT
+if [ ! -s $id.key ] || [ ! -s $id-ca.der ] || ! openssl x509 -in $id.crt -noout -checkend 2592000 >/dev/null 2>&1; then
+  rm -f $id.crt $id.key $id-ca.der
+  printf '%s\n' '[req]' 'distinguished_name=dn' 'prompt=no' '[dn]' "CN=$ca" \
     '[ca]' 'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign' 'subjectKeyIdentifier=hash' \
-    'nameConstraints=critical,permitted;DNS:samsung.vtmgo.be' \
-    '[leaf]' 'subjectAltName=DNS:samsung.vtmgo.be' 'basicConstraints=CA:FALSE' \
-    'keyUsage=digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' > vtmgo.cnf
-  openssl req -x509 -newkey rsa:2048 -nodes -keyout vtmgo-ca.key -out vtmgo-ca.crt -days 397 -sha256 -config vtmgo.cnf -extensions ca
-  openssl req -new -newkey rsa:2048 -nodes -keyout vtmgo.key -subj /CN=samsung.vtmgo.be -out vtmgo.csr -config vtmgo.cnf
-  openssl x509 -req -in vtmgo.csr -CA vtmgo-ca.crt -CAkey vtmgo-ca.key -CAcreateserial -out vtmgo.crt -days 397 -sha256 -extfile vtmgo.cnf -extensions leaf
-  openssl x509 -in vtmgo-ca.crt -outform DER -out vtmgo-ca.der
-  rm -f vtmgo-ca.crt
+    "nameConstraints=critical,permitted;DNS:$host" \
+    '[leaf]' "subjectAltName=DNS:$host" 'basicConstraints=CA:FALSE' \
+    'keyUsage=digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' > $id.cnf
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout $id-ca.key -out $id-ca.crt -days 397 -sha256 -config $id.cnf -extensions ca
+  openssl req -new -newkey rsa:2048 -nodes -keyout $id.key -subj "/CN=$host" -out $id.csr -config $id.cnf
+  openssl x509 -req -in $id.csr -CA $id-ca.crt -CAkey $id-ca.key -CAcreateserial -out $id.crt -days 397 -sha256 -extfile $id.cnf -extensions leaf
+  openssl x509 -in $id-ca.crt -outform DER -out $id-ca.der
+  rm -f $id-ca.crt
 fi
 "#;
 
 /// What the listener's threads read.
 struct Shared {
-    /// Our samsung.vtmgo.be certificate; `None` = hang up.
+    host: &'static str,
+    /// Our certificate of `host`; `None` = hang up.
     server: RwLock<Option<Arc<tls::Context>>>,
     client: tls::Context,
     script: Script,
@@ -67,7 +82,8 @@ struct Shared {
     pages: AtomicUsize,
 }
 
-pub struct VtmGo {
+pub struct Patched {
+    app: &'static WebApp,
     shared: Arc<Shared>,
     trust: Trust,
     setup_at: Option<Instant>,
@@ -76,15 +92,16 @@ pub struct VtmGo {
     state: &'static str,
 }
 
-impl Tweak for VtmGo {
+impl Tweak for Patched {
     fn id(&self) -> &'static str {
-        "vtmgo"
+        self.app.id
     }
 
     /// The redirect is the last thing to appear and the first to go: with it
-    /// in place, VTM GO only opens if everything else works.
+    /// in place, the app only opens if everything else works.
     fn reconcile(&mut self, on: bool) -> Vec<String> {
-        let installed = pkgdb::installed(APP);
+        let installed = pkgdb::installed(self.app.app);
+        let name = self.app.name;
         let result = if on && installed {
             self.start_redirect()
         } else {
@@ -94,28 +111,24 @@ impl Tweak for VtmGo {
         let (state, errors) = match result {
             Ok("waiting") => (
                 "waiting",
-                vec!["VTM GO: tv-blockd has not redirected it yet".into()],
+                vec![format!("{name}: tv-blockd has not redirected it yet")],
             ),
             Ok(state) => (state, Vec::new()),
-            Err(error) => ("error", vec![format!("VTM GO: {error}")]),
+            Err(error) => ("error", vec![format!("{name}: {error}")]),
         };
         if state != self.state {
-            log(&format!("VTM GO: {state}"));
+            log(&format!("{name}: {state}"));
         }
         self.state = state;
         errors
     }
 
     fn switched(&mut self, on: bool) -> &'static str {
-        // A running VTM GO keeps the page it has.
+        // A running app keeps the page it has.
         let _ = Command::new("/usr/bin/app_launcher")
-            .args(["-t", APP, "-u", "5001"])
+            .args(["-t", self.app.app, "-u", "5001"])
             .output();
-        if on {
-            "VTM GO now skips ads. Open it to use it."
-        } else {
-            "VTM GO is back to normal."
-        }
+        self.app.switched[usize::from(!on)]
     }
 
     fn status(&self, on: bool) -> Status {
@@ -125,17 +138,15 @@ impl Tweak for VtmGo {
             (true, _) => "on, but not working yet",
         };
         Status {
-            section: "VTM GO",
-            title: "Skip ads",
-            subtitle: format!(
-                "No ad breaks or pause ads in the VTM GO app, except on live TV \u{00b7} {state}"
-            ),
+            section: self.app.name,
+            title: self.app.title,
+            subtitle: format!("{} \u{00b7} {state}", self.app.subtitle),
             update: None,
             tile: None,
             hidden: self.state == "absent",
             details: json!({
                 "state": self.state,
-                "address": LISTEN,
+                "address": self.app.address,
                 "connections": self.shared.connections.load(Ordering::Relaxed),
                 "pages": self.shared.pages.load(Ordering::Relaxed),
             }),
@@ -143,45 +154,53 @@ impl Tweak for VtmGo {
     }
 }
 
-impl VtmGo {
+impl Patched {
     /// Starts the listener, which hangs up until there is a certificate.
-    pub fn start() -> io::Result<Self> {
+    pub fn start(app: &'static WebApp) -> io::Result<Self> {
         let shared = Arc::new(Shared {
+            host: app.host,
             server: RwLock::new(None),
             client: proxy::client()?,
             script: Script {
                 // Never cached, so nothing depends on it.
                 version: env!("CARGO_PKG_VERSION").into(),
-                body: include_bytes!("vtmgo.js").to_vec(),
+                body: app.script.to_vec(),
             },
-            real: Redirected::new(HOST),
+            real: Redirected::new(app.host),
             connections: Arc::default(),
             pages: AtomicUsize::new(0),
         });
         let served = shared.clone();
         thread::spawn(move || {
-            proxy::serve(LISTEN, served.connections.clone(), move |stream| {
+            let listen = format!("{}:443", app.address);
+            proxy::serve(&listen, served.connections.clone(), move |stream| {
                 handle(&served, stream)
             })
         });
         Ok(Self {
+            app,
             shared,
-            trust: Trust::new("tv-suite VTM GO CA"),
+            trust: Trust::new(app.ca),
             setup_at: None,
             state: "",
         })
     }
 
+    fn file(&self, suffix: &str) -> String {
+        format!("{STATE}/{}{suffix}", self.app.id)
+    }
+
     /// `on` or `waiting`.
     fn start_redirect(&mut self) -> Result<&'static str, String> {
         let redirected = self.prepare().and_then(|()| {
-            redirect::add(ADDRESS, HOST).map_err(|error| format!("redirect: {error}"))
+            redirect::add(self.app.address, self.app.host)
+                .map_err(|error| format!("redirect: {error}"))
         });
         match redirected {
             Ok(true) => Ok("on"),
             Ok(false) => Ok("waiting"),
             Err(error) => {
-                let _ = redirect::withdraw(ADDRESS, HOST);
+                let _ = redirect::withdraw(self.app.address, self.app.host);
                 Err(error)
             }
         }
@@ -191,11 +210,16 @@ impl VtmGo {
     fn prepare(&mut self) -> Result<(), String> {
         let fresh = self.setup_at.is_none_or(|at| at.elapsed() >= SETUP_EVERY);
         if fresh {
-            run(Command::new("/bin/sh").args(["-c", SETUP]))?;
+            run(Command::new("/bin/sh").args(["-c", SETUP]).envs([
+                ("state", STATE),
+                ("id", self.app.id),
+                ("host", self.app.host),
+                ("ca", self.app.ca),
+            ]))?;
         }
-        self.trust.add(CA, fresh)?;
+        self.trust.add(&self.file("-ca.der"), fresh)?;
         if fresh {
-            let server = tls::Context::server(CERT, KEY)?;
+            let server = tls::Context::server(&self.file(".crt"), &self.file(".key"))?;
             *self.shared.server.write().unwrap() = Some(Arc::new(server));
             self.setup_at = Some(Instant::now());
         }
@@ -205,14 +229,16 @@ impl VtmGo {
     /// Undo [`Self::prepare`] and the redirect; nothing to do when they were
     /// never made.
     fn stop_redirect(&mut self) -> Result<(), String> {
-        if !redirect::remove(ADDRESS, HOST).map_err(|error| format!("redirect: {error}"))? {
-            // Keep answering: VTM GO still comes here.
+        if !redirect::remove(self.app.address, self.app.host)
+            .map_err(|error| format!("redirect: {error}"))?
+        {
+            // Keep answering: the app still comes here.
             return Err("tv-blockd has not removed its redirect yet".into());
         }
-        if Path::new(CA).exists() {
+        if Path::new(&self.file("-ca.der")).exists() {
             self.trust.remove()?;
-            for path in [CERT, KEY, CA] {
-                let _ = fs::remove_file(path);
+            for suffix in [".crt", ".key", "-ca.der"] {
+                let _ = fs::remove_file(self.file(suffix));
             }
         }
         *self.shared.server.write().unwrap() = None;
@@ -221,7 +247,7 @@ impl VtmGo {
     }
 }
 
-/// One connection of VTM GO's to samsung.vtmgo.be.
+/// One connection of the app's to its host.
 fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
     let Some(server) = shared.server.read().unwrap().clone() else {
         return Ok(());
@@ -229,14 +255,14 @@ fn handle(shared: &Shared, stream: TcpStream) -> io::Result<()> {
     stream.set_read_timeout(Some(IDLE))?;
     proxy::relay(
         &SITE,
-        HOST,
+        shared.host,
         &server,
         stream,
-        || proxy::secure(&shared.client, shared.real.connect()?, HOST),
+        || proxy::secure(&shared.client, shared.real.connect()?, shared.host),
         &shared.script,
         || {
             shared.pages.fetch_add(1, Ordering::Relaxed);
-            log("VTM GO page: ad skipping added");
+            log(&format!("{}: script added to the page", shared.host));
         },
     )
 }

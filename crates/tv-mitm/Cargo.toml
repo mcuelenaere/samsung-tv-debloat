@@ -10,5 +10,6 @@ doctest = false
 
 [dependencies]
 libc.workspace = true
+serde_json.workspace = true
 tv-tizen.workspace = true
 tv-tweak.workspace = true

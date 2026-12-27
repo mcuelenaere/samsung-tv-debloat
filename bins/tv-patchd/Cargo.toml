@@ -19,4 +19,5 @@ tv-tizen.workspace = true
 tv-tweak.workspace = true
 tweak-custom-home.workspace = true
 tweak-vtmgo.workspace = true
+tweak-vrtmax.workspace = true
 tweak-youtube.workspace = true
