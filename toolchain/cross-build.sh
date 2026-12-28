@@ -26,7 +26,7 @@ mkdir -p "$ROOT/target"
 TV_STUBS=tizen-6.5
 
 # renovate: datasource=docker depName=rust
-MUSL_IMAGE="rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc"
+MUSL_IMAGE="rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a"
 # Debian 11 (bullseye) is EOL and 1.98.0 is its final official Rust image.
 # Intentionally not Renovate-tracked: moving to bookworm risks importing
 # GLIBC_2.32+ symbols unsupported on Tizen 6.5 (glibc 2.30).
