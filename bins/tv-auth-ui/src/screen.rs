@@ -8,10 +8,11 @@
 
 use crate::kit::{self, premultiplied, sliced, Bounds, Obj};
 use std::os::raw::{c_char, c_void};
-use std::path::Path;
 use std::ptr;
+use std::time::{Duration, Instant};
 use tv_auth_ui::page::{self, Block, Direction, Focusable, Layout, Measure, Part, Rect, Tone};
 use tv_auth_ui::pixels;
+use tv_efl::log::log_line;
 use tv_efl::*;
 
 pub const FONT: &str = "SamsungOneUI 500,Sans";
@@ -51,8 +52,11 @@ const TITLE_Y: i32 = 52;
 const STATUS_Y: i32 = 122;
 const VIEW_TOP: i32 = 190;
 const BOTTOM_PAD: i32 = 32;
-/// Parts are created and shown this far outside the viewport.
-const CULL_MARGIN: i32 = 240;
+/// Parts are created and shown this far outside the viewport: two rows of app
+/// cards, so a row is ready before it scrolls in.
+const CULL_MARGIN: i32 = 2 * (page::CARD_H + page::GRID_GAP);
+/// What a frame may spend on creating parts still outside the viewport.
+const CREATE_AHEAD: Duration = Duration::from_millis(4);
 /// Focus keeps this much room to the viewport's edges.
 const SCROLL_MARGIN: i32 = 48;
 const RING_GAP: i32 = 6;
@@ -87,28 +91,12 @@ struct Art {
     bar: Vec<u32>,
     ring: Vec<u32>,
     knob: Vec<u32>,
-    /// Opaque outside rounded corners: laid over an icon in the colour
-    /// behind it, it rounds the icon.
-    corners: Vec<u32>,
 }
 
 impl Art {
     fn new() -> Self {
         let panel_side = (2 * PANEL_SLICE + 1) as usize;
         let pill_side = (2 * PILL_SLICE + 1) as usize;
-        let rounded = pixels::panel(
-            256,
-            256.0 * pixels::RADIUS_SHARE,
-            0xff_ff_ff,
-            1.0,
-            0.0,
-            0,
-            0.0,
-        );
-        let corners = rounded
-            .iter()
-            .map(|pixel| pixels::premultiply(0xff_ff_ff, 1.0 - (pixel >> 24) as f32 / 255.0))
-            .collect();
         Self {
             panel: pixels::panel(panel_side, 20.0, 0xff_ff_ff, 1.0, 0.0, 0, 0.0),
             pill: pixels::panel(
@@ -139,7 +127,6 @@ impl Art {
                 1.0,
             ),
             knob: pixels::dot(64, 0xff_ff_ff),
-            corners,
         }
     }
 }
@@ -228,6 +215,9 @@ pub struct Screen<A> {
     style: *mut c_void,
     field: *mut c_void,
     on_frame: EcoreTimerCb,
+    /// This animation run: frames, longest gap between frames and longest
+    /// own work per frame, in seconds.
+    run: (u32, f64, f64),
 }
 
 impl<A: Clone + PartialEq> Screen<A> {
@@ -351,6 +341,7 @@ impl<A: Clone + PartialEq> Screen<A> {
             style,
             field: ptr::null_mut(),
             on_frame,
+            run: (0, 0.0, 0.0),
         };
         screen.apply();
         screen
@@ -473,21 +464,39 @@ impl<A: Clone + PartialEq> Screen<A> {
                     .map(|focusable| focusable.rect)
             })
             .flatten();
-        for part in self.parts.drain(..) {
-            for (object, _) in part.objects {
-                object.delete();
-            }
-        }
+        // Parts that look the same keep their objects, wherever they moved
+        // to: a download or a poll redraws only what it changed.
+        let (was_pinned, pinned) = (self.layout.pinned, layout.pinned);
+        let mut old: Vec<PartView> = self.parts.drain(..).filter(|part| part.created).collect();
         self.parts = layout
             .parts
             .iter()
-            .map(|placed| PartView {
-                rect: placed.rect,
-                part: placed.part.clone(),
-                objects: Vec::new(),
-                created: false,
+            .map(|placed| {
+                let rect = placed.rect;
+                let same = old.iter().position(|view| {
+                    (view.rect.w, view.rect.h) == (rect.w, rect.h)
+                        && (view.rect.y < was_pinned) == (rect.y < pinned)
+                        && view.part == placed.part
+                });
+                match same {
+                    // Pages mostly keep their order, so the match is near the
+                    // front; `remove` keeps it that way.
+                    Some(index) => PartView {
+                        rect,
+                        ..old.remove(index)
+                    },
+                    None => PartView {
+                        rect,
+                        part: placed.part.clone(),
+                        objects: Vec::new(),
+                        created: false,
+                    },
+                }
             })
             .collect();
+        for (object, _) in old.into_iter().flat_map(|part| part.objects) {
+            object.delete();
+        }
         self.focus = keep
             .and_then(|action| {
                 layout
@@ -516,6 +525,9 @@ impl<A: Clone + PartialEq> Screen<A> {
             for glide in &mut self.ring_box {
                 glide.now = glide.target;
             }
+            // So does the page, instead of scrolling there from the top (back
+            // from a details page), which would draw every row in between.
+            self.scroll.now = self.scroll.target;
         }
         self.apply();
         self.start();
@@ -697,7 +709,8 @@ impl<A: Clone + PartialEq> Screen<A> {
     /// One animation frame; whether another is needed.
     pub fn frame(&mut self) -> bool {
         let now = unsafe { ecore_time_get() };
-        let dt = (now - self.last_frame).clamp(0.0, 0.1);
+        let gap = now - self.last_frame;
+        let dt = gap.clamp(0.0, 0.1);
         self.last_frame = now;
         let factor = (1.0 - (-dt * SPEED).exp()) as f32;
         let mut more = self.scroll.step(factor);
@@ -711,15 +724,31 @@ impl<A: Clone + PartialEq> Screen<A> {
             self.presence = (self.presence + (dt / TRANSITION_SECONDS) as f32).min(1.0);
             more = true;
         }
-        self.apply();
+        more |= self.apply();
+        let (frames, worst_gap, worst_work) = self.run;
+        self.run = (
+            frames + 1,
+            worst_gap.max(gap),
+            worst_work.max(unsafe { ecore_time_get() } - now),
+        );
         if !more {
             self.animator = ptr::null_mut();
+            // Only animations that dropped frames (60 Hz is 16.7 ms) are logged.
+            let (frames, worst_gap, worst_work) = std::mem::take(&mut self.run);
+            if worst_gap > 0.025 {
+                log_line(&format!(
+                    "manager: {frames} frames, longest gap {:.0} ms, longest work {:.1} ms",
+                    worst_gap * 1000.0,
+                    worst_work * 1000.0
+                ));
+            }
         }
         more
     }
 
-    /// Maps the state onto the objects.
-    fn apply(&mut self) {
+    /// Maps the state onto the objects. Returns whether parts near the
+    /// viewport are still to be created, by the next frames.
+    fn apply(&mut self) -> bool {
         let eased = 1.0 - (1.0 - self.presence).powi(3);
         let rise = ((1.0 - eased) * TRANSITION_RISE).round() as i32;
         let alpha = (eased * 255.0).round() as i32;
@@ -739,13 +768,21 @@ impl<A: Clone + PartialEq> Screen<A> {
             h: self.height - clip_top,
         });
         let mut created = false;
+        let mut pending = false;
+        let started = Instant::now();
         for index in 0..self.parts.len() {
             let rect = self.parts[index].rect;
             let fixed = rect.y < pinned;
             let visible = fixed || (rect.y + rect.h >= top && rect.y <= bottom);
             if visible && !self.parts[index].created {
-                self.create(index);
-                created = true;
+                let on_screen =
+                    fixed || (rect.y + rect.h >= scroll && rect.y <= scroll + self.view_height());
+                if on_screen || started.elapsed() < CREATE_AHEAD {
+                    self.create(index);
+                    created = true;
+                } else {
+                    pending = true;
+                }
             }
             let part = &mut self.parts[index];
             let shift = if fixed { 0 } else { scroll };
@@ -850,6 +887,7 @@ impl<A: Clone + PartialEq> Screen<A> {
             h: 32,
         });
         let _ = &self.background;
+        pending
     }
 
     /// Creates the objects of part `index`.
@@ -881,37 +919,27 @@ impl<A: Clone + PartialEq> Screen<A> {
                 let width = kit::advance(object.raw).min(max);
                 at((w - width) / 2, top, width, height)
             };
-            let icon = |path: &Option<String>,
-                        title: &str,
-                        side: i32,
-                        behind: u32|
-             -> Vec<(Obj, Bounds)> {
-                let mut list = Vec::new();
-                match path.as_deref().filter(|path| Path::new(path).is_file()) {
-                    Some(path) => {
-                        let image = evas_object_image_filled_add(evas);
-                        evas_object_image_load_size_set(image, side * 2, side * 2);
-                        let file = c_string(path);
-                        evas_object_image_file_set(image, file.as_ptr(), ptr::null());
-                        evas_object_image_smooth_scale_set(image, 1);
-                        evas_object_show(image);
-                        list.push((Obj::new(image), at(0, 0, side, side)));
+            let icon = |path: &Option<String>, initials: &str, side: i32| -> Vec<(Obj, Bounds)> {
+                match path.as_deref().and_then(read_icon) {
+                    Some(pixels) => {
+                        let source = kit::side_of(&pixels);
+                        let image = Obj::new(kit::picture(evas, &pixels, source, source));
+                        vec![(image, at(0, 0, side, side))]
                     }
                     None => {
-                        list.push((panel(COLOR_RAISED, 255), at(0, 0, side, side)));
-                        let letters =
-                            label(FONT, side * 3 / 8, &page::initials(title), COLOR_TEXT, 255);
+                        // Created first, so it lies under the letters.
+                        let tile = panel(COLOR_RAISED, 255);
+                        let letters = label(FONT, side * 3 / 8, initials, COLOR_TEXT, 255);
                         let width = kit::advance(letters.raw);
-                        list.push((
-                            letters,
-                            at((side - width) / 2, side * 3 / 10, width, side / 2),
-                        ));
+                        vec![
+                            (tile, at(0, 0, side, side)),
+                            (
+                                letters,
+                                at((side - width) / 2, side * 3 / 10, width, side / 2),
+                            ),
+                        ]
                     }
                 }
-                let mut corners = Obj::new(kit::picture(evas, &self.art.corners, 256, 256));
-                corners.tint(premultiplied(behind, 255));
-                list.push((corners, at(0, 0, side, side)));
-                list
             };
             match part {
                 Part::Card => objects.push((panel(COLOR_CARD, 255), at(0, 0, w, h))),
@@ -934,17 +962,8 @@ impl<A: Clone + PartialEq> Screen<A> {
                         at(26, 64, w - 52, 28),
                     ));
                 }
-                Part::Icon { path, initials: _ } => {
-                    let title = match &self.parts.get(index + 1).map(|next| &next.part) {
-                        Some(Part::Text { title, .. }) => title.clone(),
-                        _ => String::new(),
-                    };
-                    let behind = if w >= page::HEADER_ICON {
-                        COLOR_PAGE
-                    } else {
-                        COLOR_CARD
-                    };
-                    objects.extend(icon(path, &title, w, behind));
+                Part::Icon { path, initials } => {
+                    objects.extend(icon(path, initials, w));
                 }
                 Part::Text {
                     title,
@@ -1034,7 +1053,7 @@ impl<A: Clone + PartialEq> Screen<A> {
                     subtitle,
                     badge,
                 } => {
-                    for (object, offset) in icon(path, title, page::CARD_ICON, COLOR_CARD) {
+                    for (object, offset) in icon(path, &page::initials(title), page::CARD_ICON) {
                         let offset = Bounds {
                             x: offset.x + (w - page::CARD_ICON) / 2,
                             y: offset.y + 24,
@@ -1258,6 +1277,20 @@ impl<A> Measure for Screen<A> {
             h + 4
         }
     }
+}
+
+/// A finished icon's pixels, as `main` wrote them.
+fn read_icon(path: &str) -> Option<Vec<u32>> {
+    let bytes = std::fs::read(path).ok()?;
+    let pixels: Vec<u32> = bytes
+        .as_chunks()
+        .0
+        .iter()
+        .map(|pixel| u32::from_ne_bytes(*pixel))
+        .collect();
+    // Evas reads side * side pixels, whatever the file holds.
+    let side = kit::side_of(&pixels) as usize;
+    (side > 0 && side * side == pixels.len()).then_some(pixels)
 }
 
 fn paragraph_style(size: i32) -> String {

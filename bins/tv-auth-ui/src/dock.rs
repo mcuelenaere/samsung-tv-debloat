@@ -318,7 +318,13 @@ unsafe fn load_icon(evas: *mut c_void, path: &str) -> Option<(Vec<u32>, u32)> {
         let mut tile = vec![pixels::premultiply(backdrop, 1.0); side * side];
         let offset = (side - SVG_SIDE as usize) / 2;
         pixels::over(&mut tile, side, &art, SVG_SIDE as usize, offset, offset);
-        pixels::round_corners(&mut tile, side, side as f32 * pixels::RADIUS_SHARE);
+        pixels::round_corners(
+            &mut tile,
+            side,
+            side,
+            side,
+            side as f32 * pixels::RADIUS_SHARE,
+        );
         return Some((tile, COLOR_GLOW));
     }
     let image = evas_object_image_filled_add(evas);

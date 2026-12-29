@@ -61,11 +61,14 @@ of rows with switches, buttons or a progress bar, chips, a grid of app cards,
 a header and wrapped paragraphs. `page.rs` lays them out, moves focus by
 geometry (the nearest focusable part in the arrow's direction, so grids,
 chips and button pairs all work) and works out the scroll position.
-`screen.rs` creates evas objects only for parts near the viewport, and an
+`screen.rs` creates evas objects only for parts near the viewport (those
+still outside it a few per frame, so scrolling does not wait for them), and an
 ecore animator glides the focus ring (or, on switch rows, a highlight with a
 blue edge), the scroll position and the rail's highlight; a new tab fades
-and rises in. Each change re-renders the page in place: focus stays on the
-same action and the scroll position is kept.
+and rises in. Each change re-renders the page in place: parts that look the
+same keep their objects, focus stays on the same action and the scroll
+position is kept. As in the dock, an animation that drops frames is logged
+(`manager: … longest gap …`).
 
 ### Store
 
@@ -98,8 +101,11 @@ same action and the scroll position is kept.
   popup's prompt. Remove sends `pkg.uninstall` (also prompted). Open launches
   the package's main app through `app_control` (needs the
   `appmanager.launch` privilege; without it launches fail with -13).
-- Icons are fetched for the listed apps, hash-checked, cached in
-  `/tmp/tv-store/icons/`, and shown as they arrive.
+- Icons are fetched for the listed apps, hash-checked, and shown as they
+  arrive. The download thread also finishes them (thorvg scales the PNG to
+  176 px, corners rounded) and caches the bare pixels in
+  `/tmp/tv-store/icons/`: evas would decode and upload each PNG at full size
+  on the main loop, which made scrolling stutter.
 - The window is an ordinary app toplevel (`E_LAYER_CLIENT_NORMAL`, layer 200).
   On this firmware `ELM_WIN_BASIC` leaves the Wayland window type at NONE and
   such a surface never gets an xdg toplevel, so the manager sets
@@ -289,7 +295,7 @@ How Samsung's Home and the Home key work: `docs/samsung-home.md`.
 | `src/dock.rs` | the dock (`org.tvauth.home`) |
 | `src/catalog.rs` | the dock's app list and order (host-tested) |
 | `src/dock_core.rs` | the dock's geometry, motion and keys (host-tested) |
-| `src/pixels.rs` | the dock's pictures, drawn in memory (host-tested) |
+| `src/pixels.rs` | pictures drawn in memory, finished icons (host-tested) |
 | `../../crates/tv-proto` | broker client (`client`), markup (`markup`), message types (`ui`) |
 | `../../crates/tv-efl` | EFL FFI, widgets, bounded `/tmp/tvauth-ui.log` writer (`log`) |
 | `tizen-manifest.xml` | `org.tvauth.ui`, `exec="tv-auth-ui"`, `type="capp"` |
