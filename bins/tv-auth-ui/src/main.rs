@@ -39,6 +39,7 @@ use std::thread;
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tv_auth_ui::page::{Block, Card, Chip, Control, Row, Tone};
+use tv_auth_ui::pixels;
 use tv_auth_ui::store::{self, App, Group, State};
 use tv_auth_ui::system::{self, View as SystemView};
 use tv_efl::log::log_line;
@@ -622,8 +623,8 @@ impl Ui {
         let jobs = self.jobs_tx.clone();
         spawn(move || {
             for (url, digest) in wanted {
-                match fetch_verified(&url, &digest, 1 << 20, &icon_path(&digest), None) {
-                    Ok(_) => {
+                match fetch_icon(&url, &digest) {
+                    Ok(()) => {
                         let _ = jobs.send(Job::Icon);
                     }
                     Err(error) => log_line(&format!("icon {url}: {error}")),
@@ -797,10 +798,7 @@ impl Ui {
                 ),
             };
             cards.push(Card {
-                icon: group
-                    .icon
-                    .as_ref()
-                    .map(|(_, digest)| icon_path(digest).to_string_lossy().into_owned()),
+                icon: cached_icon(group),
                 title: group.name.clone(),
                 subtitle,
                 badge,
@@ -944,10 +942,7 @@ impl Ui {
             .collect();
         vec![
             Block::Header {
-                icon: group
-                    .icon
-                    .as_ref()
-                    .map(|(_, digest)| icon_path(digest).to_string_lossy().into_owned()),
+                icon: cached_icon(&group),
                 title: group.name.clone(),
                 facts: facts.join(" \u{00b7} "),
             },
@@ -1159,6 +1154,9 @@ impl Ui {
                 if self.tab == Tab::Store && self.store.detail.is_some() {
                     self.store.detail = None;
                     self.pending_focus = self.store.list_key.take().map(Action::Details);
+                    if let Some(screen) = self.screen.as_mut() {
+                        screen.fresh_page();
+                    }
                     self.render();
                 } else if let Some(screen) = self.screen.as_mut() {
                     screen.focus_rail();
@@ -1201,6 +1199,9 @@ impl Ui {
             Action::Details(group) => {
                 self.store.list_key = Some(group);
                 self.store.detail = Some(group);
+                if let Some(screen) = self.screen.as_mut() {
+                    screen.fresh_page();
+                }
                 self.render();
             }
             Action::Install(group, build) => {
@@ -1851,10 +1852,44 @@ fn audit_markup(line: &str, now: i64) -> String {
     )
 }
 
+/// The icon's file once it is downloaded: until then the page shows initials,
+/// and a new path is what makes the screen redraw that card.
+fn cached_icon(group: &store::Group) -> Option<String> {
+    let (_, digest) = group.icon.as_ref()?;
+    let path = icon_path(digest);
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
 fn icon_path(digest: &str) -> PathBuf {
     Path::new(STORE_DIR)
         .join("icons")
-        .join(format!("{digest}.png"))
+        .join(format!("{digest}.argb"))
+}
+
+/// Downloads an icon and finishes it for the screen: at the largest size
+/// shown, centred and with rounded corners, as bare premultiplied pixels. The catalog's
+/// PNGs are up to 1920x1080 and evas decodes and uploads them whole on the
+/// main loop (it ignores the load size), which dropped frames in the store.
+fn fetch_icon(url: &str, digest: &str) -> Result<(), String> {
+    let path = icon_path(digest);
+    let png = path.with_extension("png");
+    fetch_verified(url, digest, 1 << 20, &png, None)?;
+    let mut header = [0; 24];
+    let size = fs::File::open(&png)
+        .and_then(|mut file| io::Read::read_exact(&mut file, &mut header))
+        .ok()
+        .and_then(|()| pixels::png_size(&header));
+    let side = tv_auth_ui::page::HEADER_ICON as usize;
+    let art = tv_tizen::svg::rasterize(&png.to_string_lossy(), side as u32);
+    let _ = fs::remove_file(&png);
+    let mut art = art?;
+    let (width, height) = size.ok_or("not a PNG")?;
+    pixels::finish_fitted(&mut art, side, width, height);
+    let bytes: Vec<u8> = art.iter().flat_map(|pixel| pixel.to_ne_bytes()).collect();
+    let partial = path.with_extension("part");
+    fs::write(&partial, bytes)
+        .and_then(|()| fs::rename(&partial, &path))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The TV's own address on the network it routes through: the source

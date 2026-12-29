@@ -231,25 +231,49 @@ pub fn over(
     }
 }
 
-/// Cuts rounded corners (`radius`) into a `side`-square picture.
-pub fn round_corners(pixels: &mut [u32], side: usize, radius: f32) {
-    let half = side as f32 / 2.0;
-    for y in 0..side {
-        for x in 0..side {
+/// Cuts rounded corners (`radius`) into the `width` x `height` picture at the
+/// start of rows of `stride` pixels.
+pub fn round_corners(pixels: &mut [u32], stride: usize, width: usize, height: usize, radius: f32) {
+    let (half_w, half_h) = (width as f32 / 2.0, height as f32 / 2.0);
+    // Only the corner squares change (the TV takes 1-2 us per pixel).
+    let corner = |at: usize, length: usize| at.min(length - 1 - at) as f32 <= radius;
+    for y in (0..height).filter(|y| corner(*y, height)) {
+        for x in (0..width).filter(|x| corner(*x, width)) {
             let distance = rounded_box(
-                x as f32 + 0.5 - half,
-                y as f32 + 0.5 - half,
-                half,
-                half,
+                x as f32 + 0.5 - half_w,
+                y as f32 + 0.5 - half_h,
+                half_w,
+                half_h,
                 radius,
             );
             let keep = coverage(distance);
             if keep < 1.0 {
-                let channels = unpack(pixels[y * side + x]);
-                pixels[y * side + x] = pack(channels.map(|value| value * keep));
+                let channels = unpack(pixels[y * stride + x]);
+                pixels[y * stride + x] = pack(channels.map(|value| value * keep));
             }
         }
     }
+}
+
+/// Finishes a picture of `width` x `height` that was scaled to fit the top
+/// left of the `side`-square `pixels`: rounded corners, centred.
+pub fn finish_fitted(pixels: &mut [u32], side: usize, width: usize, height: usize) {
+    let larger = width.max(height).max(1);
+    // Rounded up: a partly covered last row or column belongs to the picture.
+    let fit = |length: usize| (length * side).div_ceil(larger).clamp(1, side);
+    let (fit_width, fit_height) = (fit(width), fit(height));
+    let radius = fit_width.min(fit_height) as f32 * RADIUS_SHARE;
+    round_corners(pixels, side, fit_width, fit_height, radius);
+    // What lies right of and below the picture is empty, so this moves it
+    // right and down.
+    pixels.rotate_right((side - fit_height) / 2 * side + (side - fit_width) / 2);
+}
+
+/// Width and height from a PNG's header.
+pub fn png_size(header: &[u8]) -> Option<(usize, usize)> {
+    let number = |at: usize| Some(u32::from_be_bytes(header.get(at..at + 4)?.try_into().ok()?));
+    header.starts_with(b"\x89PNG\r\n\x1a\n").then_some(())?;
+    Some((number(16)? as usize, number(20)? as usize))
 }
 
 /// The square an icon of `width` x `height` is finished at: its larger side,
@@ -281,7 +305,7 @@ pub fn icon(source: &[u32], width: usize, height: usize, side: usize, backdrop: 
         (side - fit_width) / 2,
         (side - fit_height) / 2,
     );
-    round_corners(&mut out, side, side as f32 * RADIUS_SHARE);
+    round_corners(&mut out, side, side, side, side as f32 * RADIUS_SHARE);
     out
 }
 
@@ -347,6 +371,37 @@ mod tests {
         assert_eq!(picture[50 * side + 50], 0xff_2a_33_46);
         // The border line is lighter than the fill.
         assert!(picture[50 * side] & 0xff > 0x46);
+    }
+
+    #[test]
+    fn fitted_pictures_are_centred_and_rounded() {
+        let side = 100;
+        // 200x100 and 100x200, scaled to fit the top left of the square.
+        for (width, height) in [(200, 100), (100, 200)] {
+            let (fit_width, fit_height) = (width / 2, height / 2);
+            let mut art = vec![0; side * side];
+            for y in 0..fit_height {
+                art[y * side..y * side + fit_width].fill(0xff_10_20_30);
+            }
+            finish_fitted(&mut art, side, width, height);
+            let at = |x: usize, y: usize| alpha(art[y * side + x]);
+            let (left, top) = ((side - fit_width) / 2, (side - fit_height) / 2);
+            assert_eq!(at(50, 50), 255);
+            assert_eq!((at(left, 50), at(50, top)), (255, 255));
+            assert_eq!((at(0, 0), at(side - 1, side - 1)), (0, 0));
+            // Its own corners are cut.
+            assert_eq!(at(left, top), 0);
+            assert_eq!(at(left + fit_width - 1, top + fit_height - 1), 0);
+        }
+    }
+
+    #[test]
+    fn reads_a_png_header() {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend([0, 0, 7, 128, 0, 0, 4, 56]);
+        assert_eq!(png_size(&header), Some((1920, 1080)));
+        assert_eq!(png_size(&header[..20]), None);
+        assert_eq!(png_size(b"<svg>"), None);
     }
 
     #[test]

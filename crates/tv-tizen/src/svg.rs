@@ -1,4 +1,5 @@
-//! SVG to pixels with the firmware's thorvg (evas has no SVG loader).
+//! SVG (evas has no loader for it) and PNG to pixels with the firmware's
+//! thorvg, on any thread.
 use crate::c_string;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 use std::sync::Once;
@@ -28,7 +29,8 @@ extern "C" {
     fn tvg_canvas_destroy(canvas: *mut c_void) -> c_int;
 }
 
-/// `path` drawn into a `size`×`size` premultiplied ARGB buffer.
+/// `path` drawn into a `size`×`size` premultiplied ARGB buffer, scaled to fit
+/// its top left corner.
 pub fn rasterize(path: &str, size: u32) -> Result<Vec<u32>, String> {
     static INIT: Once = Once::new();
     INIT.call_once(|| unsafe {
