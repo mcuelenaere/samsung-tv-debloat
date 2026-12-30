@@ -38,6 +38,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tv_auth_ui::buttons::{self, Action as ButtonAction, Screen as ButtonsScreen};
+use tv_auth_ui::catalog;
 use tv_auth_ui::page::{Block, Card, Chip, Control, Row, Tone};
 use tv_auth_ui::pixels;
 use tv_auth_ui::store::{self, App, Group, State};
@@ -141,6 +143,7 @@ enum Action {
     /// A Tweaks key: `hosts`, `group:<id>`, `otn_lock`, `telemetry`,
     /// `patch:<tweak>` and `update:<tweak>` for tv-patchd's.
     Tweak(String),
+    Buttons(ButtonAction),
     Undo,
     /// Edit the host Samsung's developer mode lets use SDB.
     SdbHost,
@@ -171,6 +174,8 @@ enum Job {
     Unit(String, Result<Value, String>),
     /// tv-authd's `access` view, with the message for a change it answers.
     Access(Option<String>, Result<Value, String>),
+    /// Installed apps from webappservice, for the Remote buttons picker.
+    CatalogApps(Vec<catalog::App>),
 }
 
 #[derive(Clone)]
@@ -233,6 +238,8 @@ struct Ui {
     tweaks: Option<Value>,
     /// tv-patchd's.
     patch: Option<Value>,
+    buttons_view: ButtonsScreen,
+    catalog_apps: Vec<catalog::App>,
     /// tv-blockd's last `system` snapshot, and when the next was asked for.
     system: Option<Value>,
     system_asked: Option<Instant>,
@@ -271,6 +278,8 @@ impl Ui {
             audit: Vec::new(),
             tweaks: None,
             patch: None,
+            buttons_view: ButtonsScreen::None,
+            catalog_apps: Vec::new(),
             system: None,
             system_asked: None,
             system_view: SystemView::default(),
@@ -577,6 +586,11 @@ impl Ui {
                 self.set_status(error);
                 return false;
             }
+            Job::CatalogApps(apps) => {
+                let changed = self.catalog_apps != apps;
+                self.catalog_apps = apps;
+                return changed && self.tab == Tab::Tweaks;
+            }
         }
         true
     }
@@ -607,6 +621,19 @@ impl Ui {
         let jobs = self.jobs_tx.clone();
         spawn(move || {
             let _ = jobs.send(Job::Installed(installed_packages()));
+        });
+    }
+
+    fn load_catalog_apps(&mut self) {
+        let jobs = self.jobs_tx.clone();
+        spawn(move || {
+            let apps = tv_tizen::pkgdb::query_text(catalog::DATABASE, catalog::SQL, &[])
+                .map(|rows| {
+                    let row = fs::read_to_string(catalog::ROW).unwrap_or_default();
+                    catalog::order(catalog::parse(&rows), &catalog::row_ids(&row))
+                })
+                .unwrap_or_default();
+            let _ = jobs.send(Job::CatalogApps(apps));
         });
     }
 
@@ -703,7 +730,7 @@ impl Ui {
             (Tab::Store, Some(group)) => ("Store".to_owned(), self.details_page(group)),
             (Tab::Store, None) => ("Store".to_owned(), self.store_page()),
             (Tab::Permissions, _) => ("Permissions".to_owned(), self.permissions_page()),
-            (Tab::Tweaks, _) => ("Tweaks".to_owned(), self.tweaks_page()),
+            (Tab::Tweaks, _) => self.tweaks_screen(),
             (Tab::System, _) => {
                 let page = self.system_page();
                 if status.is_empty() {
@@ -715,6 +742,7 @@ impl Ui {
         // The pages within the tab that lead here, for the rail.
         let trail = match (self.tab, self.store.detail, &self.system) {
             (Tab::System, _, Some(snapshot)) => system::trail(snapshot, &self.system_view),
+            (Tab::Tweaks, _, _) => self.buttons_view.trail(),
             (Tab::Store, Some(group), _) => self
                 .store
                 .groups
@@ -1098,9 +1126,43 @@ impl Ui {
         true
     }
 
+    fn buttons_back(&mut self) -> bool {
+        if self.tab != Tab::Tweaks {
+            return false;
+        }
+        let Some(action) = self.buttons_view.back() else {
+            return false;
+        };
+        self.pending_focus = Some(Action::Buttons(action));
+        if let Some(screen) = self.screen.as_mut() {
+            screen.fresh_page();
+        }
+        self.render();
+        true
+    }
+
+    fn tweaks_screen(&mut self) -> (String, Vec<Block<Action>>) {
+        match &self.buttons_view {
+            ButtonsScreen::None => ("Tweaks".into(), self.tweaks_page()),
+            ButtonsScreen::List => (
+                "Remote buttons".into(),
+                buttons::list_page(self.patch.as_ref(), &self.catalog_apps, Action::Buttons),
+            ),
+            ButtonsScreen::Pick(id) => (
+                buttons::button_label(id).into(),
+                buttons::pick_page(id, self.patch.as_ref(), &self.catalog_apps, Action::Buttons),
+            ),
+        }
+    }
+
     fn tweaks_page(&mut self) -> Vec<Block<Action>> {
         match &self.tweaks {
-            Some(status) => tweak_page(status, self.patch.as_ref(), self.system.as_ref()),
+            Some(status) => tweak_page(
+                status,
+                self.patch.as_ref(),
+                self.system.as_ref(),
+                &self.catalog_apps,
+            ),
             None => vec![Block::Paragraph {
                 markup: "<muted>Asking tv-blockd...</muted>".into(),
                 size: 24,
@@ -1110,6 +1172,7 @@ impl Ui {
 
     fn switch_tab(&mut self, tab: Tab) {
         self.store.detail = None;
+        self.buttons_view = ButtonsScreen::None;
         self.system_view.reset();
         self.status.clear();
         self.tab = tab;
@@ -1118,6 +1181,7 @@ impl Ui {
             Tab::Tweaks => {
                 self.load_tweaks(Service::Block, None, None);
                 self.load_tweaks(Service::Patch, None, None);
+                self.load_catalog_apps();
             }
             // The System tab's groups carry tv-blockd's switches.
             Tab::System => self.load_tweaks(Service::Block, None, None),
@@ -1143,12 +1207,12 @@ impl Ui {
             }
             ScreenEvent::Back { in_rail: true } => {
                 // A detail page with nothing to focus leaves focus on the rail.
-                if !self.system_back() {
+                if !self.system_back() && !self.buttons_back() {
                     self.exit_now();
                 }
             }
             ScreenEvent::Back { in_rail: false } => {
-                if self.system_back() {
+                if self.system_back() || self.buttons_back() {
                     return;
                 }
                 if self.tab == Tab::Store && self.store.detail.is_some() {
@@ -1249,6 +1313,7 @@ impl Ui {
                 self.refresh_grants();
             }
             Action::Tweak(key) => self.apply_tweak(&key),
+            Action::Buttons(action) => self.act_buttons(action),
             Action::System(system::Action::Tweak(key)) => self.apply_tweak(&key),
             Action::System(action) => {
                 self.system_view.act(&action);
@@ -1374,6 +1439,55 @@ impl Ui {
         );
     }
 
+    fn act_buttons(&mut self, action: ButtonAction) {
+        match action {
+            ButtonAction::OpenList => {
+                self.buttons_view = ButtonsScreen::List;
+                self.load_tweaks(Service::Patch, None, None);
+                self.load_catalog_apps();
+                if let Some(screen) = self.screen.as_mut() {
+                    screen.fresh_page();
+                }
+                self.render();
+            }
+            ButtonAction::Pick(id) => {
+                self.buttons_view = ButtonsScreen::Pick(id);
+                if let Some(screen) = self.screen.as_mut() {
+                    screen.fresh_page();
+                }
+                self.render();
+            }
+            ButtonAction::Choose(id, value) => {
+                let mut map = buttons::rules(self.patch.as_ref()).clone();
+                if value == "default" {
+                    map.remove(&id);
+                } else {
+                    map.insert(id.clone(), json!(value));
+                }
+                self.buttons_view = ButtonsScreen::List;
+                self.pending_focus = Some(Action::Buttons(ButtonAction::Pick(id)));
+                if let Some(screen) = self.screen.as_mut() {
+                    screen.fresh_page();
+                }
+                self.set_status("Applying...");
+                self.load_tweaks(
+                    Service::Patch,
+                    Some(json!({"method": "set_buttons", "buttons": map})),
+                    None,
+                );
+                self.render();
+            }
+            ButtonAction::ResetAll => {
+                self.set_status("Resetting remote buttons...");
+                self.load_tweaks(
+                    Service::Patch,
+                    Some(json!({"method": "set_buttons", "buttons": {}})),
+                    None,
+                );
+            }
+        }
+    }
+
     fn field_done(&mut self) {
         let Some(text) = self.screen.as_mut().and_then(Screen::finish_field) else {
             return;
@@ -1462,7 +1576,12 @@ fn patch_tweaks(patch: Option<&Value>) -> &[Value] {
 
 /// The Tweaks page from tv-blockd's and tv-patchd's `status`, with what
 /// each option's processes use from tv-blockd's `system` snapshot.
-fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> Vec<Block<Action>> {
+fn tweak_page(
+    status: &Value,
+    patch: Option<&Value>,
+    system: Option<&Value>,
+    apps: &[catalog::App],
+) -> Vec<Block<Action>> {
     let config = &status["config"];
     let report = &status["report"];
     let usage = |key: &str| {
@@ -1701,6 +1820,16 @@ fn tweak_page(status: &Value, patch: Option<&Value>, system: Option<&Value>) -> 
             config["home_preload"] == true,
         ),
     );
+    if patch.is_some() {
+        add(
+            "Remote",
+            Row::link(
+                "Remote buttons",
+                buttons::summary(patch, apps),
+                Action::Buttons(ButtonAction::OpenList),
+            ),
+        );
+    }
     for (name, rows) in sections {
         blocks.push(Block::Section(name.into()));
         blocks.push(Block::Rows(rows));

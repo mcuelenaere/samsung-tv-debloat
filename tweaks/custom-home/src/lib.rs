@@ -1,6 +1,6 @@
-//! Custom Home: the Home key opens the suite's dock instead of Samsung's
-//! Home, and the dock gets what Samsung's Home knows (its app row and its
-//! sources).
+//! Custom Home: intercepts the remote's Home key (`XF86Home`, code 63) via
+//! `tv-input` to open the suite's dock instead of Samsung's Home, and mirrors
+//! what Samsung's Home knows (its app row and its sources) for the dock.
 #![cfg(target_os = "linux")]
 
 use serde_json::json;
@@ -12,11 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tv_input::{Router, DOCK_APP};
 use tv_tizen::was;
 use tv_tweak::{log, Status, Tweak};
 
-/// The suite's dock, `org.tvauth.ui`'s second app.
-const DOCK_APP: &str = "org.tvauth.home";
 /// The manager, `org.tvauth.ui`'s main app.
 const SUITE_APP: &str = "org.tvauth.ui";
 /// Samsung Home's row and source caches. Only Home's own SMACK label may read
@@ -32,7 +31,11 @@ const RETRY: Duration = Duration::from_secs(60);
 pub struct CustomHome {
     /// The switch, for the mirror thread.
     mirroring: Arc<AtomicBool>,
-    /// The app the Home key launches.
+    /// Shared evdev/uinput router that intercepts `XF86Home`.
+    router: Router,
+    /// Whether the Home key is currently routed to the dock.
+    active: bool,
+    /// Firmware's current `operation/main` app (for status / migration).
     home: String,
 }
 
@@ -50,10 +53,29 @@ impl Tweak for CustomHome {
         if let Err(error) = repair_suite_row() {
             errors.push(format!("TV suite's webappservice row: {error}"));
         }
-        let home = reconcile_home(on, &mut errors);
-        if home != self.home {
-            log(&format!("Home key opens {home}"));
+        // Migrate away from older builds that pointed `.appsvc.db`'s
+        // `operation/main` at `org.tvauth.home`: evdev interception now owns
+        // the Home key, so keep the firmware's DB at its stock default.
+        let home = reset_legacy_home_app(&mut errors);
+        let active = if on {
+            if tv_tizen::pkgdb::installed(DOCK_APP) {
+                true
+            } else {
+                errors.push(format!("{DOCK_APP} is not installed"));
+                false
+            }
+        } else {
+            false
+        };
+        self.router.set_home_dock(active);
+        if active != self.active {
+            log(if active {
+                "Home key opens org.tvauth.home (evdev)"
+            } else {
+                "Home key opens Samsung Home"
+            });
         }
+        self.active = active;
         self.home = home;
         errors
     }
@@ -67,12 +89,15 @@ impl Tweak for CustomHome {
     }
 
     fn status(&self, _on: bool) -> Status {
-        let opens = match self.home.as_str() {
-            DOCK_APP => "Dock",
-            "com.samsung.tv.csfs" => "Samsung",
-            "" => "?",
-            other => other,
+        let opens = if self.active {
+            "Dock"
+        } else {
+            match self.home.as_str() {
+                "com.samsung.tv.csfs" | "" => "Samsung",
+                other => other,
+            }
         };
+        let router_status = self.router.status();
         Status {
             section: "Home",
             title: "Custom Home",
@@ -82,28 +107,33 @@ impl Tweak for CustomHome {
             update: None,
             tile: Some((opens.into(), "Home key")),
             hidden: false,
-            details: json!({"home": self.home}),
+            details: json!({
+                "home": if self.active { DOCK_APP } else { self.home.as_str() },
+                "mode": "evdev",
+                "grabbed": router_status.grabbed,
+            }),
         }
     }
 }
 
 impl CustomHome {
     /// Starts watching Samsung Home's caches and the suite's own row.
-    pub fn start() -> Self {
+    pub fn start(router: Router) -> Self {
         let mirroring = Arc::new(AtomicBool::new(false));
         let watching = mirroring.clone();
         thread::spawn(move || mirror_changes(&watching));
         Self {
             mirroring,
+            router,
+            active: false,
             home: String::new(),
         }
     }
 }
 
-/// Point the Home key at the dock while `on` (and the dock is installed),
-/// back at the firmware's default otherwise. Returns the app the Home key
-/// launches.
-fn reconcile_home(on: bool, errors: &mut Vec<String>) -> String {
+/// If a previous version pointed `operation/main` at `org.tvauth.home`, reset
+/// it to Samsung's default so `.appsvc.db` stays stock and fail-open.
+fn reset_legacy_home_app(errors: &mut Vec<String>) -> String {
     let current = match tv_tizen::app::home_app() {
         Ok(current) => current,
         Err(error) => {
@@ -111,21 +141,16 @@ fn reconcile_home(on: bool, errors: &mut Vec<String>) -> String {
             return String::new();
         }
     };
-    let result = if on && current != DOCK_APP {
-        if !tv_tizen::pkgdb::installed(DOCK_APP) {
-            errors.push(format!("{DOCK_APP} is not installed"));
-            return current;
-        }
-        tv_tizen::app::set_home_app(DOCK_APP)
-    } else if !on && current == DOCK_APP {
-        tv_tizen::app::reset_home_app()
-    } else {
+    if current != DOCK_APP {
         return current;
-    };
-    match result.and_then(|()| tv_tizen::app::home_app()) {
-        Ok(now) => now,
+    }
+    match tv_tizen::app::reset_home_app().and_then(|()| tv_tizen::app::home_app()) {
+        Ok(now) => {
+            log(&format!("reset legacy operation/main home target to {now}"));
+            now
+        }
         Err(error) => {
-            errors.push(format!("Home app: {error}"));
+            errors.push(format!("reset legacy Home app: {error}"));
             current
         }
     }

@@ -150,6 +150,10 @@ running, what the Home key opens), any daemon error, then sections:
 - **Home**: **Custom Home** (`custom_home`, tv-patchd; the Home key opens the
   dock below, or Samsung's Home again) and **Don't preload Samsung Home**
   (`home_preload`, tv-blockd; shown even when tv-patchd does not answer);
+- **Remote**: **Remote buttons** opens a sub-page to override dedicated remote
+  shortcut keys (Netflix, Samsung TV Plus, Prime Video, YouTube, Disney+,
+  Browser, Extra app 1/2) to **Disabled**, **Hold to open** (0.6 s hold),
+  **TV suite dock**, or any installed app (`set_buttons` on tv-patchd);
 - **Reset**: **Undo all changes** sends `undo` to tv-blockd and tv-patchd:
   everything off, and what they changed put back.
 
@@ -293,6 +297,7 @@ How Samsung's Home and the Home key work: `docs/samsung-home.md`.
 | `src/kit.rs` | evas helpers shared by the manager and the dock |
 | `src/store.rs` | catalog envelope, freshness, flattening, version states (host-tested) |
 | `src/dock.rs` | the dock (`org.tvauth.home`) |
+| `src/buttons.rs` | Remote buttons sub-pages and summaries (host-tested) |
 | `src/catalog.rs` | the dock's app list and order (host-tested) |
 | `src/dock_core.rs` | the dock's geometry, motion and keys (host-tested) |
 | `src/pixels.rs` | pictures drawn in memory, finished icons (host-tested) |

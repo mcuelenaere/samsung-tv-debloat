@@ -10,6 +10,7 @@ default-members = [
     "crates/tv-sdb",
     "crates/tv-ssh-key",
     "crates/tv-tweak",
+    "crates/tv-input",
     "crates/tv-mitm",
     "tweaks/youtube",
     "tweaks/vtmgo",
@@ -38,6 +39,7 @@ tv-tizen = { path = "crates/tv-tizen" }
 tv-sdb = { path = "crates/tv-sdb" }
 tv-ssh-key = { path = "crates/tv-ssh-key" }
 tv-tweak = { path = "crates/tv-tweak" }
+tv-input = { path = "crates/tv-input" }
 tv-mitm = { path = "crates/tv-mitm" }
 tweak-youtube = { path = "tweaks/youtube" }
 tweak-vtmgo = { path = "tweaks/vtmgo" }

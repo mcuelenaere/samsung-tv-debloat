@@ -12,6 +12,7 @@ test = false
 
 [dependencies]
 serde_json.workspace = true
+tv-input.workspace = true
 tv-mitm.workspace = true
 tv-proto.workspace = true
 tv-tizen.workspace = true

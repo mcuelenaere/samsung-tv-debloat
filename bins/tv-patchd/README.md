@@ -39,16 +39,21 @@ events gets a thread of its own.
 
 ## Configuration and control
 
-`/opt/tv-suite/etc/patchd.json`: every key `false` by default.
+`/opt/tv-suite/etc/patchd.json`: every tweak switch `false` by default.
+`/opt/tv-suite/etc/buttons.json`: per-button remote overrides
+(`{"netflix": "disabled", "prime": "hold", "tvplus": "dock", "youtube": "app:<app_id>"}`),
+empty by default.
 Control socket `/run/tv-suite/patchd.sock` (`root:users 0660`; root or the
 `org.tvauth.ui` manager), newline-delimited JSON:
 `status`, `set` (`{"config":{"tizentube":true}}`; a tweak that is not listed goes
-off), `undo` (everything off), `update` (`{"tweak":"tizentube"}` for only that
-one).
+off), `set_buttons` (`{"buttons":{"netflix":"disabled"}}`; omitted or `"default"`
+buttons behave normally), `undo` (everything off, all button overrides cleared),
+`update` (`{"tweak":"tizentube"}` for only that one).
 
 ```sh
 tv-patchd status
 tv-patchd set '{"tizentube":true}'
+tv-patchd buttons '{"netflix":"disabled","tvplus":"disabled","prime":"hold"}'
 tv-patchd update
 tv-patchd undo
 ```

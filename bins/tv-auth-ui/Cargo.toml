@@ -20,5 +20,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tv-efl.workspace = true
+tv-input.workspace = true
 tv-tizen.workspace = true
 tv-proto.workspace = true
