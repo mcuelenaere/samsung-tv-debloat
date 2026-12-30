@@ -1650,7 +1650,8 @@ fn handle_uninstall(
     Ok(())
 }
 
-/// Read-only listing of installed third-party packages.
+/// Read-only listing of installed packages (third-party by default, or all
+/// `wgt`/`tpk` packages when `request.all` is `true`).
 fn handle_list(
     writer: &Arc<Mutex<UnixStream>>,
     identity: &PeerIdentity,
@@ -1675,11 +1676,17 @@ fn handle_list(
     log(
         broker,
         &format!(
-            "requester={} uid={} pid={} request={} method=pkg.list",
-            identity.label, identity.uid, identity.pid, request.id
+            "requester={} uid={} pid={} request={} method=pkg.list all={}",
+            identity.label, identity.uid, identity.pid, request.id, request.all
         ),
     );
-    match pkglist::list(&packages.db, pkglist::QUERY_TIMEOUT_MS) {
+    let listed = if request.all {
+        pkglist::list_all(&packages.db, pkglist::QUERY_TIMEOUT_MS)
+    } else {
+        pkglist::list(&packages.db, pkglist::QUERY_TIMEOUT_MS)
+    };
+    let root = is_root_identity(identity);
+    match listed {
         Ok(entries) => {
             let views = entries
                 .into_iter()
@@ -1690,6 +1697,11 @@ fn handle_list(
                     } else {
                         prompt_text(&entry.name, MAX_PKG_NAME_BYTES)
                     };
+                    let removable = request.all.then(|| {
+                        entry.is_user_package()
+                            && !pkgmeta::is_reserved_pkgid(&entry.pkgid)
+                            && (root || !is_protected_ui_package(config, &entry.pkgid))
+                    });
                     Some(PackageView {
                         pkgid: prompt_text(&entry.pkgid, MAX_PKGID_BYTES),
                         name,
@@ -1698,15 +1710,17 @@ fn handle_list(
                         main_app_id: entry
                             .main_app_id
                             .map(|app_id| prompt_text(&app_id, MAX_PKGID_BYTES)),
+                        removable,
                     })
                 })
                 .collect::<Vec<_>>();
             log(
                 broker,
                 &format!(
-                    "requester={} request={} method=pkg.list packages={}",
+                    "requester={} request={} method=pkg.list all={} packages={}",
                     identity.label,
                     request.id,
+                    request.all,
                     views.len()
                 ),
             );
@@ -3300,6 +3314,62 @@ mod tests {
         assert_eq!(response["packages"][0]["pkg_version"], "1.0.0");
         assert_eq!(response["packages"][0]["pkg_type"], "wgt");
         assert_eq!(response["packages"][0]["main_app_id"], "org.example.app.Ui");
+        assert!(response["packages"][0].get("removable").is_none());
+        drop(client);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn pkg_list_all_includes_system_and_marks_removable() {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let mut fixture = fixture();
+        let rows = format!(
+            "{}\n{}\n{}\n",
+            package_row(
+                "org.example.app",
+                "wgt",
+                "1.0.0",
+                "org.example.app.Ui",
+                "Example",
+                true
+            ),
+            package_row(
+                "org.tvauth.ui",
+                "tpk",
+                "0.1.0",
+                "org.tvauth.ui",
+                "TV suite",
+                true
+            ),
+            package_row(
+                "9Ur5IzDKqV",
+                "wgt",
+                "2.0.0",
+                "9Ur5IzDKqV.TizenYouTube",
+                "YouTube",
+                false
+            ),
+        );
+        with_packages_and_db(
+            &mut fixture,
+            "#!/bin/sh\nprintf 'key[end] val[ok]\\n'\n",
+            &rows,
+        );
+        let (mut client, handle) = connect(&fixture, "User::Pkg::org.example.app", 5001);
+        client.send(json!({"version": 2, "id": "list-all", "method": "pkg.list", "all": true}));
+        let response = client.read();
+        assert_eq!(response["status"], "ok");
+        let list = response["packages"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["pkgid"], "9Ur5IzDKqV");
+        assert_eq!(list[0]["removable"], false);
+        assert_eq!(list[1]["pkgid"], "org.example.app");
+        assert_eq!(list[1]["removable"], true);
+        // The approval UI is protected from non-root removal.
+        assert_eq!(list[2]["pkgid"], "org.tvauth.ui");
+        assert_eq!(list[2]["removable"], false);
         drop(client);
         handle.join().unwrap().unwrap();
     }

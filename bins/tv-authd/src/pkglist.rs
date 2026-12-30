@@ -16,8 +16,10 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
 
-/// Upper bound on `pkg.list` entries.
+/// Upper bound on default `pkg.list` (third-party) entries.
 pub const MAX_LISTED_PACKAGES: usize = 256;
+/// Upper bound on `pkg.list` with `"all": true` (covers system/preload apps).
+pub const MAX_LISTED_ALL_PACKAGES: usize = 1024;
 /// The query is local and indexed; it must never stall a connection.
 pub const QUERY_TIMEOUT_MS: u64 = 10_000;
 /// Separator for `sqlite3 -separator`; package names may contain `|`.
@@ -110,6 +112,22 @@ pub fn list(db: &PackageDb, timeout_ms: u64) -> Result<Vec<PackageEntry>, ListEr
     let mut entries = query(db, &sql, timeout_ms)?;
     entries.retain(PackageEntry::is_user_package);
     entries.truncate(MAX_LISTED_PACKAGES);
+    entries.sort_by(|left, right| left.pkgid.cmp(&right.pkgid));
+    entries.dedup_by(|left, right| left.pkgid == right.pkgid);
+    Ok(entries)
+}
+
+/// List all installed `wgt`/`tpk` packages (including preloaded, system, and
+/// non-removable ones), sorted by package id.
+pub fn list_all(db: &PackageDb, timeout_ms: u64) -> Result<Vec<PackageEntry>, ListError> {
+    let sql = format!(
+        "SELECT {COLUMNS} {FROM} \
+         WHERE p.package_type IN ('wgt', 'tpk') \
+         ORDER BY p.package LIMIT {MAX_LISTED_ALL_PACKAGES};"
+    );
+    let mut entries = query(db, &sql, timeout_ms)?;
+    entries.retain(|entry| entry.package_type().is_some());
+    entries.truncate(MAX_LISTED_ALL_PACKAGES);
     entries.sort_by(|left, right| left.pkgid.cmp(&right.pkgid));
     entries.dedup_by(|left, right| left.pkgid == right.pkgid);
     Ok(entries)
@@ -320,5 +338,86 @@ mod tests {
         let entry = parse_rows(&text).remove(0);
         assert_eq!(entry.package_type(), None);
         assert!(!entry.is_user_package());
+    }
+
+    #[test]
+    fn list_all_includes_system_and_preload_but_skips_rpm() {
+        let rows = format!(
+            "{}\n{}\n{}\n",
+            row(Row {
+                pkgid: "org.example.app",
+                pkg_type: "wgt",
+                version: "1.0.0",
+                main_app_id: "org.example.app.Ui",
+                name: "Example",
+                preload: "false",
+                system: "false",
+                removable: "true",
+            }),
+            row(Row {
+                pkgid: "9Ur5IzDKqV",
+                pkg_type: "wgt",
+                version: "2.0.0",
+                main_app_id: "9Ur5IzDKqV.TizenYouTube",
+                name: "YouTube",
+                preload: "true",
+                system: "false",
+                removable: "false",
+            }),
+            row(Row {
+                pkgid: "org.tizen.cloning",
+                pkg_type: "rpm",
+                version: "0.1",
+                main_app_id: "",
+                name: "cloning",
+                preload: "true",
+                system: "true",
+                removable: "false",
+            }),
+        );
+        let parsed = parse_rows(&rows);
+        assert_eq!(parsed.len(), 3);
+        let all_wgt_tpk: Vec<&str> = parsed
+            .iter()
+            .filter(|entry| entry.package_type().is_some())
+            .map(|entry| entry.pkgid.as_str())
+            .collect();
+        assert_eq!(all_wgt_tpk, ["org.example.app", "9Ur5IzDKqV"]);
+        let user_only: Vec<&str> = parsed
+            .iter()
+            .filter(|entry| entry.is_user_package())
+            .map(|entry| entry.pkgid.as_str())
+            .collect();
+        assert_eq!(user_only, ["org.example.app"]);
+
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let rows_file = directory.path().join("rows");
+        std::fs::write(&rows_file, rows).unwrap();
+        let sqlite3 = directory.path().join("sqlite3");
+        std::fs::write(
+            &sqlite3,
+            format!("#!/bin/sh\ncat '{}'\n", rows_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&sqlite3, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let db = PackageDb {
+            sqlite3,
+            database: directory.path().join("db"),
+        };
+
+        let user_only = list(&db, QUERY_TIMEOUT_MS).unwrap();
+        assert_eq!(user_only.len(), 1);
+        assert_eq!(user_only[0].pkgid, "org.example.app");
+
+        let all = list_all(&db, QUERY_TIMEOUT_MS).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].pkgid, "9Ur5IzDKqV");
+        assert!(!all[0].is_user_package());
+        assert_eq!(all[1].pkgid, "org.example.app");
+        assert!(all[1].is_user_package());
     }
 }

@@ -241,6 +241,10 @@ pub struct ListPackagesRequest {
     pub version: u32,
     pub id: String,
     pub method: String,
+    /// When `true`, include preloaded, system and non-removable `wgt`/`tpk`
+    /// packages and attach `removable` to each entry.
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -331,6 +335,10 @@ pub struct PackageView {
     pub pkg_type: PackageType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_app_id: Option<String>,
+    /// Included when `pkg.list` was requested with `"all": true`: whether
+    /// `pkg.uninstall` allows removing this package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1177,10 +1185,19 @@ mod tests {
             Request::PkgUninstall(request) => assert_eq!(request.pkgid, "org.example.app"),
             other => panic!("unexpected request: {other:?}"),
         }
-        assert!(matches!(
-            parse_request(br#"{"version":2,"id":"a","method":"pkg.list"}"#).unwrap(),
-            Request::PkgList(_)
-        ));
+        match parse_request(br#"{"version":2,"id":"a","method":"pkg.list"}"#).unwrap() {
+            Request::PkgList(request) => assert!(!request.all),
+            other => panic!("unexpected request: {other:?}"),
+        }
+        match parse_request(br#"{"version":2,"id":"a","method":"pkg.list","all":true}"#).unwrap() {
+            Request::PkgList(request) => assert!(request.all),
+            other => panic!("unexpected request: {other:?}"),
+        }
+        assert_eq!(
+            parse_request(br#"{"version":2,"id":"a","method":"pkg.list","all":"yes"}"#)
+                .unwrap_err(),
+            ParseError::Malformed
+        );
         assert_eq!(
             parse_request(br#"{"version":2,"id":"a","method":"pkg.uninstall"}"#).unwrap_err(),
             ParseError::Malformed
