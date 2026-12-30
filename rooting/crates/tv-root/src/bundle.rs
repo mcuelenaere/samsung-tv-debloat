@@ -11,6 +11,9 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+/// An installed TV suite reads the next release's manifest and writes the plan
+/// for its driver (tv-blockd's `self_update.rs`): after a change to either
+/// format, it can only be updated with `tv setup`.
 pub const FORMAT: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

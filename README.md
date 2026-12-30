@@ -110,12 +110,14 @@ Look at the `Compatibility:` line. `tv setup` only runs when it is `tested` or
 ```
 
 `--key` is optional. It authorizes that public key for SSH login. Setup takes
-up to a few minutes and ends with `setup=ok`. On some TVs it
-also needs `openssl` on your computer, and says so if that is missing: macOS and
-most Linux systems have it, on Windows you install it yourself. Reboot the TV once afterwards:
-Samsung Home only adds **TV suite** to Apps after a restart. Re-running it is how you update.
-It leaves unchanged components alone and is meant to keep your settings, grants
-and keys.
+up to a few minutes and ends with `setup=ok`. On some TVs it also needs
+`openssl` on your computer, and says so if that is missing: macOS and most Linux
+systems have it, on Windows you install it yourself. Reboot the TV once
+afterwards: Samsung Home only adds **TV suite** to Apps after a restart.
+
+To update, press **Update** in TV suite when it says a new version is available,
+or run `tv setup` of the new release again. Both leave unchanged components
+alone and are meant to keep your settings, grants and keys.
 
 ### 6. Use it
 

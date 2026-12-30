@@ -286,6 +286,28 @@ tv-blockd undo
 
 Log: `/run/tv-suite/blockd.log` (one line per pass and per change).
 
+## Updates of the suite
+
+`src/self_update.rs`, for the notice in the manager. Same socket, same callers:
+
+- `update.check` compares the installed version (tv-pkg's record of
+  `org.tvauth.ui`) with GitHub's latest published release of this repository;
+- `update.start` starts the update, unless one runs. It takes no arguments: the
+  repository is fixed in the code, and the version, the download URL and its
+  SHA-256 come from GitHub's API over TLS. The releases are not signed;
+- `update.status` tells how it is going or how it ended; `update.dismiss`
+  forgets that.
+
+The update runs as `tv-suite-update.service`, a transient unit, because it
+replaces and restarts tv-blockd too. It downloads `tv-setup-bundle.tar.gz` into
+`/opt/tv-suite/var/update` (root only), checks and unpacks it, and runs the
+bundle's `setup-driver.sh` the way `tv setup` does, boot hook included. The
+result is in `/opt/tv-suite/var/update.json`, the driver's output in
+`/opt/tv-suite/var/update.log`. Only single components roll back: after a
+failure some can be new and others old, and trying again finishes the job.
+
+`tv-blockd update.check` and the others work from a root shell.
+
 ## Build and install
 
 ```sh

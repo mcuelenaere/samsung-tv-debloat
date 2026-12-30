@@ -84,6 +84,8 @@ impl Service {
         }
     }
 }
+/// Seconds between looks at a running update of the suite.
+const UPDATE_REFRESH: f64 = 1.0;
 /// Seconds between `system` snapshots while the System tab is open.
 const SYSTEM_REFRESH: f64 = 3.0;
 const CATEGORIES: &[(&str, &str)] = &[
@@ -150,6 +152,10 @@ enum Action {
     /// Remove the SSH key with this fingerprint.
     SshRemove(String),
     System(system::Action),
+    /// Update the whole suite, or try that again.
+    UpdateSuite,
+    /// Take the notice of a finished update off the screen.
+    DismissUpdate,
 }
 
 /// Results from worker threads.
@@ -169,6 +175,8 @@ enum Job {
     System(Result<Value, String>),
     /// tv-blockd's `unit` details of a service.
     Unit(String, Result<Value, String>),
+    /// tv-blockd's answer to an `update.*` method, about the suite's own update.
+    Update(Result<Value, String>),
     /// tv-authd's `access` view, with the message for a change it answers.
     Access(Option<String>, Result<Value, String>),
 }
@@ -241,6 +249,10 @@ struct Ui {
     unit: Option<(String, Value)>,
     /// tv-authd's `access` view: SSH, SDB and the keys.
     access: Option<Value>,
+    /// tv-blockd's `update.check`, with the latest `update` in it, and when
+    /// that was asked for.
+    update: Value,
+    update_asked: Instant,
     exiting: bool,
     connected: bool,
     app_control_count: u32,
@@ -276,6 +288,8 @@ impl Ui {
             system_view: SystemView::default(),
             unit: None,
             access: None,
+            update: Value::Null,
+            update_asked: Instant::now(),
             exiting: false,
             connected: false,
             app_control_count: 0,
@@ -333,6 +347,9 @@ impl Ui {
             self.broker = Some(BrokerClient::start(events, false));
         }
         self.load_catalog();
+        // The last update's result at once; the check waits for GitHub.
+        self.update_request("update.status");
+        self.update_request("update.check");
         self.render();
         true
     }
@@ -400,6 +417,12 @@ impl Ui {
                     let _ = jobs.send(Job::Unit(unit.clone(), unit_call(&unit)));
                 }
             });
+        }
+        if !self.paused
+            && self.update["update"]["state"] == "running"
+            && self.update_asked.elapsed().as_secs_f64() >= UPDATE_REFRESH
+        {
+            self.update_request("update.status");
         }
         // Events are still drained while paused: a finished install shows
         // the window again (`Job::Finished`).
@@ -535,6 +558,27 @@ impl Ui {
             Job::System(Ok(response)) => {
                 self.system = Some(response["system"].clone());
                 return matches!(self.tab, Tab::System | Tab::Tweaks);
+            }
+            Job::Update(Ok(answer)) => {
+                if let Some(error) = answer["error"].as_str() {
+                    log_line(&format!("update check: {error}"));
+                }
+                if answer["available"].is_boolean() {
+                    self.update = answer;
+                } else if self.update["update"] != answer["update"] {
+                    self.update["update"] = answer["update"].clone();
+                } else {
+                    return false;
+                }
+            }
+            // tv-blockd is away for a moment while it is replaced itself.
+            Job::Update(Err(error)) => {
+                log_line(&error);
+                if self.update["update"]["state"] == "running" {
+                    return false;
+                }
+                self.set_status(error);
+                return false;
             }
             Job::Access(message, Ok(view)) => {
                 // Repaint only when something changed: polls come every 3 s.
@@ -699,7 +743,7 @@ impl Ui {
                 .and_then(|screen| screen.focused().cloned())
         });
         let mut status = self.status.clone();
-        let (title, blocks) = match (self.tab, self.store.detail) {
+        let (title, mut blocks) = match (self.tab, self.store.detail) {
             (Tab::Store, Some(group)) => ("Store".to_owned(), self.details_page(group)),
             (Tab::Store, None) => ("Store".to_owned(), self.store_page()),
             (Tab::Permissions, _) => ("Permissions".to_owned(), self.permissions_page()),
@@ -723,6 +767,10 @@ impl Ui {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        // On top of every tab, but not of the pages within one.
+        if trail.is_empty() {
+            blocks.splice(0..0, update_blocks(&self.update));
+        }
         if let Some(screen) = self.screen.as_mut() {
             screen.set_status(&status);
             screen.set_page(self.tab as usize, &title, &blocks, keep.as_ref());
@@ -1305,6 +1353,8 @@ impl Ui {
                     "Key removed.".into(),
                 );
             }
+            Action::UpdateSuite => self.update_request("update.start"),
+            Action::DismissUpdate => self.update_request("update.dismiss"),
             Action::Undo => {
                 self.set_status("Undoing...");
                 self.load_tweaks(Service::Patch, Some(json!({"method": "undo"})), None);
@@ -1435,6 +1485,15 @@ impl Ui {
         });
     }
 
+    /// Asks tv-blockd about the suite's own update (`self_update.rs` there).
+    fn update_request(&mut self, method: &'static str) {
+        self.update_asked = Instant::now();
+        let jobs = self.jobs_tx.clone();
+        spawn(move || {
+            let _ = jobs.send(Job::Update(blockd_call(json!({"method": method}))));
+        });
+    }
+
     fn exit_now(&mut self) {
         if self.exiting {
             return;
@@ -1442,6 +1501,57 @@ impl Ui {
         self.exiting = true;
         unsafe { ui_app_exit() };
     }
+}
+
+/// The notice about the suite's own update, from [`Ui::update`]: an update that
+/// runs or ended, else one that is available.
+fn update_blocks(answer: &Value) -> Vec<Block<Action>> {
+    let update = &answer["update"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    // An update that did not get as far as the release has no version.
+    let named = |version: &Value| format!("TV suite {}", text(version)).trim_end().to_owned();
+    let button = |label: &str, action| Control::Button {
+        label: label.into(),
+        tone: Tone::Primary,
+        action,
+    };
+    let (title, subtitle, control) = match update["state"].as_str() {
+        Some("running") => (
+            format!("Updating to {}", named(&update["version"])),
+            "Keep the TV on. TV suite closes on the way; open it again for the result".into(),
+            Control::Progress {
+                fraction: update["percent"].as_f64().unwrap_or(0.0) as f32 / 100.0,
+                text: text(&update["message"]),
+            },
+        ),
+        Some("done") => (
+            format!("{} is installed", named(&update["version"])),
+            "The update is finished; your settings and keys are as they were".into(),
+            button("OK", Action::DismissUpdate),
+        ),
+        // Not dismissible: part of the suite can still be the old version.
+        Some("failed") => (
+            format!("The update to {} failed", named(&update["version"])),
+            "It is safe to try again".into(),
+            button("Try again", Action::UpdateSuite),
+        ),
+        _ if answer["available"] == true => (
+            format!("{} is available", named(&answer["latest"])),
+            format!("You have {}", text(&answer["installed"])),
+            button("Update", Action::UpdateSuite),
+        ),
+        _ => return Vec::new(),
+    };
+    let mut row = Row::text(title, subtitle);
+    row.controls.push(control);
+    let mut blocks = vec![Block::Rows(vec![row])];
+    if update["state"] == "failed" {
+        blocks.push(Block::Paragraph {
+            markup: format!("<warn>{}</warn>", escape(&text(&update["message"]))),
+            size: 22,
+        });
+    }
+    blocks
 }
 
 fn state_text(app: &App, state: &State) -> String {
@@ -1923,12 +2033,17 @@ fn access_call(mut request: Value) -> Result<Value, String> {
 /// One-shot broker request on its own connection (blocks; worker threads).
 /// tv-blockd's `unit` details of `unit`.
 fn unit_call(unit: &str) -> Result<Value, String> {
-    let bytes = tv_proto::call(BLOCKD_SOCKET, &json!({"method": "unit", "unit": unit}))
+    blockd_call(json!({"method": "unit", "unit": unit})).map(|response| response["unit"].clone())
+}
+
+/// One request to tv-blockd (blocks; worker threads).
+fn blockd_call(request: Value) -> Result<Value, String> {
+    let bytes = tv_proto::call(BLOCKD_SOCKET, &request)
         .map_err(|error| format!("Could not reach tv-blockd: {error}"))?;
     let response: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("tv-blockd sent bad JSON: {error}"))?;
     if response["status"] == "ok" {
-        Ok(response["unit"].clone())
+        Ok(response)
     } else {
         Err(format!(
             "tv-blockd: {}",
@@ -2141,6 +2256,7 @@ unsafe extern "C" fn app_control(_app_control: *mut c_void, _user_data: *mut c_v
     log_line("relaunched while running");
     state.refresh_grants();
     state.list_installed();
+    state.update_request("update.check");
     state.show();
 }
 
