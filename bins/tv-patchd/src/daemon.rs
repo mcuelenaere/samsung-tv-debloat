@@ -113,6 +113,9 @@ fn run(tweaks: Tweaks) -> io::Result<()> {
 }
 
 fn launch_app(app_id: String) {
+    if let Err(error) = tv_tizen::app::reset_screensaver() {
+        log(&format!("screensaver reset: {error}"));
+    }
     if let Err(error) = run_command(Command::new(APP_LAUNCHER).args(["-s", &app_id])) {
         log(&format!("launch {app_id}: {error}"));
     }

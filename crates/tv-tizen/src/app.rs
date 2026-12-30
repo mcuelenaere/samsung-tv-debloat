@@ -118,3 +118,39 @@ pub fn is_running(app_id: &str) -> Result<bool, String> {
     let id = c_string(app_id)?;
     Ok(unsafe { aul_app_is_running(id.as_ptr()) } > 0)
 }
+
+/// Dismiss any active screensaver and reset Enlightenment's idle timer via
+/// Samsung's `tizen_tv_screensaver` Wayland protocol (`libcapi-screensaver.so`).
+///
+/// Loaded dynamically so no build-time stub is required and firmwares without
+/// the library degrade harmlessly. Needs `XDG_RUNTIME_DIR` / `WAYLAND_DISPLAY`
+/// pointing at `wayland-0`.
+#[cfg(target_os = "linux")]
+pub fn reset_screensaver() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    type ResetFn = unsafe extern "C" fn() -> c_int;
+    static FN: OnceLock<Option<ResetFn>> = OnceLock::new();
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    let func = *FN.get_or_init(|| unsafe {
+        let handle = libc::dlopen(c"libcapi-screensaver.so".as_ptr(), libc::RTLD_LAZY);
+        if handle.is_null() {
+            return None;
+        }
+        let sym = libc::dlsym(handle, c"screensaver_reset".as_ptr());
+        if sym.is_null() {
+            libc::dlclose(handle);
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, ResetFn>(sym))
+    });
+    let Some(reset) = func else {
+        return Err("libcapi-screensaver.so: screensaver_reset unavailable".into());
+    };
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    match unsafe { reset() } {
+        0 => Ok(()),
+        status => Err(format!("screensaver_reset: {status}")),
+    }
+}
