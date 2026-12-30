@@ -27,8 +27,8 @@ systemd search path. It is a **privileged extension point**: a unit placed there
 runs as root. It must remain root-owned, mode `0700`, and non-app-writable.
 
 Only the unit *text* is copied into `/run`. The **executables are not copied**;
-they stay on `/opt` and each unit exposes them under `/run/opt/<service>` with a
-private read-only bind mount. See the next section.
+they stay on `/opt` and the hook mounts their directories read-only under
+`/run/opt`. See "Executables" below.
 
 ## Why this is not the TU7092 DeviceTracker method
 
@@ -51,7 +51,7 @@ Creating `Dlog_buffer.sh` therefore would not create a boot hook. No
 DeviceTracker installer or compatibility abstraction is provided here. The
 AT-HUB route above remains the deployed one because it also gives the native
 broker, SSH, blocker, proxy, and popup processes PID 1 supervision, restart
-policy, dependencies, and private `/run` bind mounts.
+policy and dependencies.
 
 ## Executables: bind mount, not copy
 
@@ -61,23 +61,29 @@ is **path-scoped** (built with `d_path()`), so the same file reached through a
 bind mount under `/run` — outside those prefixes — is not verified. See
 [`../../../docs/samsung-tv-uep.md`](../../../docs/samsung-tv-uep.md).
 
-So instead of copying the payload into `/run` at boot, each unit declares:
+So before it starts any unit, the hook makes one read-only mount per program
+directory, in PID 1's namespace, and everything that runs from there uses it:
 
-```ini
-BindReadOnlyPaths=/opt/<service>:/run/opt/<service>
-ExecStart=/run/opt/<service>/<binary> …
-```
+| Mount | Used by |
+|---|---|
+| `/opt/tv-auth` → `/run/opt/tv-auth` | `tv-authd`, `tv-auth-popupd`, the TV suite app |
+| `/opt/tv-suite/bin` → `/run/opt/tv-suite/bin` | `tv-blockd`, `tv-patchd`, `tv-pkg` (`tv package`) |
 
-systemd creates that bind mount inside the unit's **private mount namespace** and
-tears it down when the unit stops. Consequences:
-
-- Nothing is copied into `/run` for the executable, and nothing is ever written
-  to the signed rootfs.
-- The mount is invisible to the host and to other units (`findmnt` from a shell
-  will not show it); the service still shares the `/run` tmpfs for sockets/logs.
+- Tizen 9 also refuses an unsigned ELF on a *writable* mount, and a process with
+  a mount namespace of its own never sees a read-only remount made after the
+  bind. The hook makes the mount read-only in a private place first and binds it
+  from there (see `mounts()` in `parseinfo.sh`).
+- `tv setup` runs the same step (`gawk -f parseinfo.sh mounts`) before it
+  installs anything, so a TV does not need a reboot first.
+- The mounts show the directories, not copies: an updated binary is there at
+  once, and nothing needs a remount.
 - The source directory stays writable at its real `/opt` path — the broker still
   rewrites its sibling `grants.json` — only the `/run/opt/...` view is read-only.
-- `BindReadOnlyPaths=` requires systemd ≥ 233 (this firmware is 244).
+- `dropbear.service` keeps a mount of its own (`BindReadOnlyPaths=`), so SSH
+  still starts when the shared mounts fail. Look for `mounts rc=` in
+  `/run/at-hub-boot.log`.
+- The other units need this hook: update a TV that has an older one with
+  `tv setup`, not with `tv package install`.
 - A multi-call helper symlink must be **relative** (e.g.
   `/opt/tv-sshd/bin/dropbearkey -> dropbear`); an absolute symlink would resolve
   back to `/opt/...` and be rejected again.
@@ -111,8 +117,7 @@ Deployed and live-tested on 2026-11-05:
 The previous app-writable `/opt/systemd` directory was removed. The root-only
 Dropbear source at `/opt/tv-sshd/bin/dropbear` replaces
 `/home/owner/share/tmp/sdk_tools/dropbear`, so an unprivileged app can no longer
-replace a binary that root executes at boot. Each unit reaches it through a
-read-only bind mount under `/run/opt/<service>` rather than a copy.
+replace a binary that root executes at boot.
 
 The approval UI, `org.tvauth.ui`, connects directly to the
 broker as `User::Pkg::org.tvauth.ui`, is the only package allowed to use the UI
@@ -213,9 +218,6 @@ For a TV set up before that copy was kept, pass `--original-hook <file>`.
   ownership or mode.
 - `systemd-journald` is inactive; unit stdout/stderr are discarded. Use
   `/run/tv-auth/tv-authd.log` and `/run/at-hub-boot.log`.
-- Each unit exposes its payload via a **private read-only bind mount** under
-  `/run/opt/<service>` (`BindReadOnlyPaths=`), not by copying into `/run`; the
-  mount is invisible from the host shell and disappears when the unit stops.
 - The approval UI updates `/opt/tv-auth/grants.json` live through the daemon
   and does not require a restart. Manually edited grants are still only read at
   daemon startup, so restart `tv-authd.service` after external edits.

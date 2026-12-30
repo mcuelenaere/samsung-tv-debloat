@@ -10,9 +10,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 Environment=HOME=/root
-# /opt is on the VDFS, where UEP rejects unsigned ELFs: map only the binary
-# directory through /run (etc/ and var/ stay writable at their real paths).
-BindReadOnlyPaths=/opt/tv-suite/bin:/run/opt/tv-suite/bin
+# UEP rejects unsigned ELFs below /opt: the boot hook mounts
+# /opt/tv-suite/bin read-only at /run/opt/tv-suite/bin.
 ExecStart=/run/opt/tv-suite/bin/tv-patchd
 # However it ended: tv-blockd then points the names tv-patchd answered itself
 # back at the real sites.

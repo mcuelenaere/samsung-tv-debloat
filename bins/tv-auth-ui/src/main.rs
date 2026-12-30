@@ -18,8 +18,8 @@
 //! it, and BACK arrives through focus without a keygrab. Network, hashing and broker calls run on worker threads
 //! that report through a channel drained by a 100 ms timer.
 //!
-//! The daemon stages the executable at `/run/tv-auth/ui-bin/tv-auth-ui` (see
-//! `tv-authd`'s `ui_alias.rs`) so launchpad can map it despite UEP.
+//! The executable runs from `/run/opt/tv-auth/tv-auth-ui` (see `tv-authd`'s
+//! `ui_alias.rs`), so launchpad can map it despite UEP.
 
 use screen::{Event as ScreenEvent, Screen};
 use serde_json::{json, Value};

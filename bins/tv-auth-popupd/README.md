@@ -110,8 +110,8 @@ the popup's label cannot read, and systemd reports `203/EXEC`.
 ./build-armv7.sh            # ../../toolchain/cross-build.sh gnueabi; needs ../../toolchain/sysroot
 ```
 
-On the TV (the unit maps `/opt/tv-auth` at `/run/opt/tv-auth` for UEP, like
-`tv-authd.service`):
+On the TV (the boot hook maps `/opt/tv-auth` at `/run/opt/tv-auth` for UEP, see
+`../../rooting/payloads/persistence/README.md`):
 
 ```sh
 cat > /opt/tv-auth/tv-auth-popupd < tv-auth-popupd    # 0755

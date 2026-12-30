@@ -35,21 +35,18 @@ mod payload_tests {
     fn setup_driver_runs_tv_pkg_with_the_root_role_label() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
         assert!(driver.contains("-p SmackProcessLabel=System::Privileged \\\n"));
-        // Undo commands are /run/opt/tv-suite/bin/<daemon> like the units.
-        assert!(driver.contains("BindReadOnlyPaths=-/opt/tv-suite/bin:/run/opt/tv-suite/bin"));
-        // systemd-run checks that the program exists outside the unit, where
-        // the binds are not mounted: only a shell the TV has can start it.
+        // systemd-run checks that the program exists where the driver runs. The
+        // archive route's private namespace does not get the /run/opt mounts:
+        // only a shell the TV has can start it.
         assert!(driver.contains("/bin/sh -c 'exec \"$0\" \"$@\"' \"$@\" </dev/null"));
         // The wrapper is the only place tv-pkg runs.
-        assert_eq!(driver.matches("\"/run$BOOT/tv-pkg\" \"$@\"").count(), 1);
+        assert_eq!(driver.matches("\"/run/opt/$BOOT\"").count(), 1);
         for verb in ["install", "status", "remove"] {
             assert!(!driver.contains(&format!("/tv-pkg\" {verb}")), "{verb}");
         }
         // Tizen 9 refuses ELFs on tmpfs even through a read-only bind:
-        // nothing may run from $RUN, only from read-only binds of /opt.
-        assert!(driver.contains("BOOT=/opt/"));
-        assert!(driver.contains("BindReadOnlyPaths=$BOOT:/run$BOOT"));
-        assert!(!driver.contains("BindReadOnlyPaths=$RUN"));
+        // nothing may run from $RUN, only from the hook's mounts of /opt.
+        assert!(driver.contains("BOOT=tv-suite/bin/"));
         assert!(!driver.contains("\"$RUN/tv-"));
     }
 
@@ -82,7 +79,7 @@ mod payload_tests {
         let branch = driver.find("    uninstall\n    exit 0").unwrap();
         assert!(branch < driver.find("if [ -e /opt/usr/apps/vetrotvapp ]").unwrap());
         assert!(branch < driver.find("\nensure_trust\n").unwrap());
-        assert!(branch < driver.find("mkdir -p /opt/tv-suite").unwrap());
+        assert!(branch < driver.find("\nbootstrap\n").unwrap());
         // Reverse install order, and only Samsung's exact hook goes back.
         assert!(driver.contains("sed -n '1!G;h;$p'"));
         assert!(driver.contains("tvpkg remove \"$id\""));
@@ -104,9 +101,11 @@ mod payload_tests {
         let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
         std::fs::write(path("new"), "suite").unwrap();
         let script = format!(
-            "set -eu\nHOOK=hook HOOK_ORIGINAL=original PRISTINE_HOOK_SHA={}\n\
+            "set -eu\nHOOK=hook HOOK_ORIGINAL=original PRISTINE_HOOK_SHA={} \
+             PER_UNIT_HOOK_SHA={}\n\
              chown() {{ :; }}\nchsmack() {{ :; }}\n{}{}{}{}persist_hook new {}\n",
             crate::bundle::sha256(b"stock"),
+            crate::bundle::sha256(b"released"),
             function("fail"),
             function("sha_file"),
             function("install_hook"),
@@ -130,6 +129,10 @@ mod payload_tests {
                 ("suite".into(), "stock".into())
             );
         }
+
+        std::fs::write(path("hook"), "released").unwrap();
+        assert!(run().status.success());
+        assert_eq!(read("hook"), "suite");
 
         std::fs::write(path("hook"), "unknown").unwrap();
         assert!(!run().status.success());
@@ -158,8 +161,22 @@ mod payload_tests {
     fn setup_driver_refuses_vetro_before_changing_anything() {
         let driver = include_str!("../../../payloads/setup/setup-driver.sh");
         let vetro = driver.find("/opt/usr/apps/vetrotvapp").unwrap();
-        let first_change = driver.find("mkdir -p /opt/tv-suite").unwrap();
+        let first_change = driver.find("\nbootstrap\n").unwrap();
         assert!(vetro < first_change);
+    }
+
+    /// Processes with a mount namespace of their own get the mount as it is
+    /// when it appears, never a later remount, and Tizen 9 runs nothing from a
+    /// writable one.
+    #[test]
+    fn boot_hook_publishes_read_only_mounts_before_starting_units() {
+        let hook = include_str!("../../../payloads/persistence/parseinfo.sh");
+        let read_only = hook.find("mount -o remount,bind,ro $stage/dir").unwrap();
+        let publish = hook.find("mount --bind $stage/dir /run/opt/$dir").unwrap();
+        let call = hook.find("    rc = mounts()\n").unwrap();
+        let start = hook.find("/usr/bin/systemctl start").unwrap();
+        assert!(read_only < publish);
+        assert!(call < start);
     }
 
     /// Each unit's `ExecStart=/run/opt/...` is a bind mount of `/opt/...`, so

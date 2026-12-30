@@ -147,7 +147,7 @@ fn package_runs_tv_pkg_over_ssh_and_streams_the_file() {
         &bin.join("ssh"),
         &format!(
             "printf 'dest=%s\\n' \"$2\"\n\
-             exec sh -c \"$(printf %s \"$3\" | sed 's#/opt/tv-suite/bin#{}#; s#/run/#{}/#')\"",
+             exec sh -c \"$(printf %s \"$3\" | sed 's#/run/opt/tv-suite/bin#{}#g; s#/run/#{}/#')\"",
             opt.display(),
             run.display()
         ),
