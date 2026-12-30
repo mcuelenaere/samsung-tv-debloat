@@ -255,27 +255,27 @@ fn dock() -> &'static mut Dock {
 }
 
 /// webappservice's catalog and Home's inputs, in Home's order.
-fn load() -> Catalog {
+fn load() -> Option<Catalog> {
     let rows = match tv_tizen::pkgdb::query_text(catalog::DATABASE, catalog::SQL, &[]) {
         Ok(rows) => rows,
         Err(error) => {
             log_line(&format!("dock: catalog: {error}"));
-            Vec::new()
+            return None;
         }
     };
     let row = std::fs::read_to_string(catalog::ROW).unwrap_or_default();
     let cache = std::fs::read_to_string(catalog::SOURCES).unwrap_or_default();
-    Catalog {
+    Some(Catalog {
         apps: catalog::order(catalog::parse(&rows), &catalog::row_ids(&row)),
         sources: catalog::sources(&cache, &row),
-    }
+    })
 }
 
 /// Watcher thread: after every settled change, the catalog if it differs
 /// (webappservice writes on every launch too), then a wake-up for the main
 /// loop through `pipe`.
 fn watch(pipe: usize, updates: mpsc::Sender<Catalog>, mut last: Catalog) {
-    let watch = match tv_tizen::watch::Watch::new(&["/opt/dbspace", "/run/tv-suite"]) {
+    let mut watch = match tv_tizen::watch::Watch::new(&["/opt/dbspace", "/run/tv-suite"]) {
         Ok(watch) => watch,
         Err(error) => return log_line(&format!("dock: {error}; the app list will not refresh")),
     };
@@ -283,18 +283,18 @@ fn watch(pipe: usize, updates: mpsc::Sender<Catalog>, mut last: Catalog) {
         name.starts_with(".webappservice.db") || name == "home-row" || name == "home-sources"
     };
     loop {
+        if let Some(fresh) = load() {
+            if fresh != last {
+                last = fresh.clone();
+                if updates.send(fresh).is_err() {
+                    return;
+                }
+                unsafe { ecore_pipe_write(pipe as *mut c_void, b"r".as_ptr().cast(), 1) };
+            }
+        }
         if let Err(error) = watch.wait(wanted, SETTLE) {
             return log_line(&format!("dock: watch: {error}"));
         }
-        let fresh = load();
-        if fresh == last {
-            continue;
-        }
-        last = fresh.clone();
-        if updates.send(fresh).is_err() {
-            return;
-        }
-        unsafe { ecore_pipe_write(pipe as *mut c_void, b"r".as_ptr().cast(), 1) };
     }
 }
 
@@ -414,7 +414,7 @@ impl Dock {
             evas_object_event_callback_add(window, EVAS_CALLBACK_KEY_DOWN, on_key, ptr::null());
             evas_object_event_callback_add(window, EVAS_CALLBACK_KEY_UP, on_key_up, ptr::null());
         }
-        let first = load();
+        let first = load().unwrap_or_default();
         let last = first.clone();
         self.build(&first);
 

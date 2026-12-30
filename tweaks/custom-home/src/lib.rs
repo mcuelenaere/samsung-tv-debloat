@@ -207,9 +207,12 @@ fn mirror_home(on: bool) -> io::Result<()> {
 /// suite's webappservice row whenever webappservice writes (an install of
 /// the suite rewrites it).
 fn mirror_changes(on: &AtomicBool) {
-    let watch = match tv_tizen::watch::Watch::new(&[HOME_DATA, "/opt/dbspace"]) {
-        Ok(watch) => watch,
-        Err(error) => return log(&format!("watch: {error}; checking once a minute only")),
+    let mut watch = match tv_tizen::watch::Watch::new(&[HOME_DATA, "/opt/dbspace"]) {
+        Ok(watch) => Some(watch),
+        Err(error) => {
+            log(&format!("watch: {error}; checking once a minute only"));
+            None
+        }
     };
     let wanted = |name: &str| {
         name.starts_with(".appLayerCache.")
@@ -217,9 +220,14 @@ fn mirror_changes(on: &AtomicBool) {
             || name.starts_with(".webappservice.db")
     };
     loop {
-        if let Err(error) = watch.wait(wanted, Duration::from_millis(300)) {
-            log(&format!("watch: {error}"));
-            thread::sleep(RETRY);
+        match watch.as_mut() {
+            Some(watch) => {
+                if let Err(error) = watch.wait(wanted, Duration::from_millis(300)) {
+                    log(&format!("watch: {error}"));
+                    thread::sleep(RETRY);
+                }
+            }
+            None => thread::sleep(RETRY),
         }
         if let Err(error) = repair_suite_row() {
             log(&format!("TV suite's webappservice row: {error}"));

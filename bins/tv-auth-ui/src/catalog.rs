@@ -12,8 +12,9 @@ pub const ROW: &str = "/run/tv-suite/home-row";
 pub const SOURCES: &str = "/run/tv-suite/home-sources";
 
 /// One row per app Home shows; fields joined with U+001F.
-pub const SQL: &str = "SELECT id || char(31) || title || char(31) || tizen_id || char(31) || \
-     icon_path || char(31) || use_count FROM widgetinfo WHERE is_hidden = 0 AND tizen_id != '' \
+pub const SQL: &str = "SELECT id || char(31) || coalesce(title, '') || char(31) || tizen_id \
+     || char(31) || coalesce(icon_path, '') || char(31) || coalesce(use_count, 0) \
+     FROM widgetinfo WHERE is_hidden = 0 AND tizen_id != '' \
      AND tizen_id NOT IN ('org.tvauth.ui', 'org.tvauth.home')";
 
 /// Sizes in webappservice's icon folders, best fit for a dock tile first.
