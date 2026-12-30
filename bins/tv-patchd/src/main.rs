@@ -1,8 +1,9 @@
 //! `tv-patchd`: runs the suite's tweaks to apps and to the TV (`tweaks/`),
-//! each behind a switch of its own.
+//! each behind a switch of its own, plus remote shortcut-button overrides.
 //!
-//! Configured in `/opt/tv-suite/etc/patchd.json`; root and the
-//! `org.tvauth.ui` manager control it over `/run/tv-suite/patchd.sock`.
+//! Configured in `/opt/tv-suite/etc/patchd.json` and
+//! `/opt/tv-suite/etc/buttons.json`; root and the `org.tvauth.ui` manager
+//! control it over `/run/tv-suite/patchd.sock`.
 
 // The daemon uses Linux-only interfaces.
 #[cfg(target_os = "linux")]
@@ -10,14 +11,14 @@ mod daemon;
 
 /// Every tweak, in the order the TV suite app lists them.
 #[cfg(target_os = "linux")]
-fn tweaks() -> std::io::Result<Vec<Box<dyn tv_tweak::Tweak>>> {
+fn tweaks(router: tv_input::Router) -> std::io::Result<Vec<Box<dyn tv_tweak::Tweak>>> {
     use tv_mitm::webapp::Patched;
     Ok(vec![
         Box::new(tweak_youtube::Youtube::start()?),
         Box::new(Patched::start(&tweak_vtmgo::APP)?),
         Box::new(Patched::start(&tweak_vrtmax::APP)?),
         Box::new(Patched::start(&tweak_play::APP)?),
-        Box::new(tweak_custom_home::CustomHome::start()),
+        Box::new(tweak_custom_home::CustomHome::start(router)),
     ])
 }
 

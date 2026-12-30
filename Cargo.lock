@@ -422,6 +422,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tv-efl",
+ "tv-input",
  "tv-proto",
  "tv-tizen",
 ]
@@ -476,6 +477,14 @@ name = "tv-efl"
 version = "0.1.0"
 
 [[package]]
+name = "tv-input"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+]
+
+[[package]]
 name = "tv-mitm"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +499,7 @@ name = "tv-patchd"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tv-input",
  "tv-mitm",
  "tv-proto",
  "tv-tizen",
@@ -565,6 +575,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "tv-input",
  "tv-tizen",
  "tv-tweak",
 ]

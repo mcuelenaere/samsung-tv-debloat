@@ -3,18 +3,21 @@
 A [tv-patchd](../../bins/tv-patchd/README.md) tweak.
 
 `custom_home: true` makes the suite's dock (`org.tvauth.home`, a second app in
-the `org.tvauth.ui` package) the Home key's target:
-- tvctx-manager launches the default app for
-  `http://tizen.org/appcontrol/operation/main`, which tv-patchd sets with
-  `app_operation_set_current_app`;
-- it is stored in `/opt/dbspace/user/5001/.appsvc.db`;
-- it is set only once the dock is installed (a target that names a missing
-  app leaves Home doing nothing);
-- it is checked on every pass;
-- `custom_home: false` or `undo` resets it with
-  `app_operation_reset_current_app`.
+the `org.tvauth.ui` package) answer the remote's Home key (`XF86Home`, evdev
+code 63) through [`tv-input`](../../crates/tv-input):
+- tv-patchd grabs the physical remote input devices (`EVIOCGRAB`), mirrors
+  every other key through a cloned `/dev/uinput` device so `enlightenment`
+  sees the same device name and capabilities, swallows Home, and runs
+  `app_launcher -s org.tvauth.home` to toggle the dock;
+- it is enabled only once the dock is installed;
+- `/opt/dbspace/user/5001/.appsvc.db` is left at Samsung's factory default
+  (and reset automatically if an older build set `operation/main` to the dock);
+- `custom_home: false`, `undo`, or stopping tv-patchd releases the grab so
+  the Home key immediately returns to Samsung's Home.
 
-Uninstalling the package resets it to Samsung's Home as well.
+The same `tv-input` router also handles tv-patchd's per-button remote
+overrides (`/opt/tv-suite/etc/buttons.json`: Netflix, Samsung TV Plus, Prime
+Video, YouTube, Disney+, WWW and extra app buttons).
 
 While Custom Home is on, tv-patchd also mirrors Samsung Home's row
 (`.appLayerCache.1` or `.2`, whichever is newer) and source cache
