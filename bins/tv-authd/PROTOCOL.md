@@ -280,11 +280,12 @@ Success:
 
 ## `pkg.list`
 
-Read-only listing of installed third-party packages. Requires protocol version 2
-and has no prompt; any accepted role except the UI may call it.
+Read-only listing of installed packages. Requires protocol version 2 and has no
+prompt; any accepted role may call it.
 
 ```json
 {"version": 2, "id": "list-1", "method": "pkg.list"}
+{"version": 2, "id": "list-2", "method": "pkg.list", "all": true}
 ```
 
 ```json
@@ -304,10 +305,14 @@ and has no prompt; any accepted role except the UI may call it.
 }
 ```
 
-The same database filter as `pkg.uninstall` applies, so an app store can tell
-which packages are installed and upgradable. At most 256 entries are returned,
-sorted by package id; `main_app_id` is omitted when the database has none.
-Failures return `package_list_failed`; a daemon without package support returns
+By default (`"all": false` or omitted), the same database filter as
+`pkg.uninstall` applies (third-party removable `wgt`/`tpk` packages only, at
+most 256 entries, sorted by package id). With `"all": true`, every installed
+`wgt`/`tpk` package is included (preloaded, system, and non-removable ones too,
+at most 1024 entries), and each entry carries `"removable": true|false`
+indicating whether `pkg.uninstall` allows this caller to remove it.
+`main_app_id` is omitted when the database has none. Failures return
+`package_list_failed`; a daemon without package support returns
 `package_support_disabled`.
 
 ## `ui.hello`
